@@ -1,0 +1,11 @@
+bin/
+obj/
+*.user
+.vs/
+*.tmp
+*.bak
+EditorBackups/
+save[0-9]*
+moddata.xml
+SSWS.xml
+artifacts/

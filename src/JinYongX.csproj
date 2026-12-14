@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>JinYongX.Editor</AssemblyName>
+    <RootNamespace>JinYongX</RootNamespace>
+    <Version>0.6.0</Version>
+    <Product>金庸群俠傳 X 存檔修改器</Product>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="JinYongX.Tests" />
+    <PackageReference Include="Mono.Cecil" Version="0.11.6" />
+    <None Update="ThirdPartyNotices.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

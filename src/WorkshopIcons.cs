@@ -1,0 +1,382 @@
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Xml;
+using System.Xml.Linq;
+
+namespace JinYongX;
+
+internal sealed record WorkshopIcon(string Key, string? Path, string Status)
+{
+    public override string ToString() => Key;
+
+    public BitmapSource? Preview()
+    {
+        if (Path == null) return null;
+        SaveStore.RejectLinks(Path);
+        return Decode(SaveStore.ReadFile(Path, "道具圖示"), false);
+    }
+
+    internal static BitmapSource Decode(byte[] bytes, bool png)
+    {
+        if (png && (!bytes.AsSpan().StartsWith(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }) ||
+            !bytes.AsSpan().EndsWith(new byte[] { 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130 })))
+            throw new InvalidDataException("請選擇完整的 PNG 圖檔。");
+        try
+        {
+            using var stream = new MemoryStream(bytes);
+            // V19 有副檔名與內容不同的圖檔，預覽時以實際編碼為準。
+            var decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
+            if (decoder is not (JpegBitmapDecoder or PngBitmapDecoder) || (png && decoder is not PngBitmapDecoder))
+                throw new InvalidDataException("無法辨識道具圖示格式。");
+            var frame = decoder.Frames[0];
+            int width = frame.PixelWidth, height = frame.PixelHeight;
+            if (width < 1 || height < 1 || (long)width * height > 8 * 1024 * 1024)
+                throw new InvalidDataException("圖示超出工具的解碼範圍，請選擇 8,388,608 像素以內的圖片。");
+            var pixels = new byte[width * height * 4];
+            new FormatConvertedBitmap(frame, PixelFormats.Bgra32, null, 0).CopyPixels(pixels, width * 4, 0);
+            var preview = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, pixels, width * 4);
+            preview.Freeze();
+            return preview;
+        }
+        catch (Exception error) when (error is FormatException or NotSupportedException or ArgumentException
+            or System.Runtime.InteropServices.COMException)
+        {
+            throw new InvalidDataException("圖示無法解碼，請檢查圖片是否完整。", error);
+        }
+    }
+}
+
+internal sealed partial class ModLab
+{
+    public string IconHistory => Path.Combine(Root, "IconBackups");
+    private string IconFolder => Path.Combine(Module, "Items");
+    private string ResourcePath => Path.Combine(Scripts, "resource.xml");
+    private string IndexPath => Path.Combine(Module, "index.xml");
+    private string ItemsPath => Path.Combine(Scripts, "items.xml");
+
+    private static byte[] IconBytes(string path)
+    {
+        Unlinked(path);
+        return SaveStore.ReadFile(path, Path.GetFileName(path));
+    }
+
+    private static XDocument IconXml(byte[] data, string element)
+    {
+        using var stream = new MemoryStream(data);
+        var document = GameXml.Read(stream);
+        if (document.Root?.Name != "root" || !document.Root.Elements(element).Any())
+            throw new InvalidDataException($"無法辨識含有 {element} 的資料表。");
+        return document;
+    }
+
+    public static WorkshopIcon[] Icons(string scripts)
+    {
+        var module = Directory.GetParent(Path.GetFullPath(scripts)) ?? throw new IOException("找不到模組資料夾。");
+        var resources = IconXml(IconBytes(Path.Combine(module.FullName, "Scripts", "resource.xml")), "resource");
+        string index = Path.Combine(module.FullName, "index.xml");
+        string folder = Path.Combine(module.FullName, "Items");
+        var urls = File.Exists(index)
+            ? IconXml(IconBytes(index), "data").Root!.Elements("data").ToLookup(x => x.Attr("url"), StringComparer.OrdinalIgnoreCase)
+            : null;
+        // 只在 Items 實際列出的檔案中比對，絕不把 XML 的 value 當成本機路徑。
+        string[] files = [];
+        if (Directory.Exists(folder))
+        {
+            Unlinked(folder);
+            files = Directory.GetFiles(folder).Where(p => Path.GetExtension(p).ToLowerInvariant()
+                is ".png" or ".jpg" or ".jpeg").ToArray();
+        }
+        var images = files.ToLookup(p => "Items/" + Path.GetFileNameWithoutExtension(p), StringComparer.OrdinalIgnoreCase);
+        WorkshopIcon Describe(XElement row)
+        {
+            string key = row.Attr("key"), value = row.Attr("value").Replace('\\', '/');
+            var matches = images[value].Where(p => !File.GetAttributes(p).HasFlag(FileAttributes.ReparsePoint)).ToArray();
+            if (matches.Length == 0)
+                return new(key, null, "缺少圖檔，建立副本時可一併複製媒體。");
+            var registered = matches.Where(path => urls?.Contains("Items/" + Path.GetFileName(path)) == true).ToArray();
+            var choices = registered.Length == 0 ? matches : registered;
+            if (choices.Length != 1) return new(key, null, "找到多個同名圖檔，請核對圖示索引。");
+            string url = "Items/" + Path.GetFileName(choices[0]);
+            if (urls?[url].ToArray() is not [var entry])
+                return new(key, choices[0], $"{url}　index.xml 未登記或重複。");
+            return new(key, choices[0], $"{url}　索引尺寸 {entry.Attr("w")} × {entry.Attr("h")}");
+        }
+        return resources.Root!.Elements("resource").Where(x => x.Attr("key").StartsWith("物品.", StringComparison.Ordinal))
+            .GroupBy(x => x.Attr("key"), StringComparer.Ordinal).Where(group => group.Count() == 1)
+            .Select(group => Describe(group.Single())).OrderBy(x => x.Key, StringComparer.CurrentCulture).ToArray();
+    }
+
+    private static HashSet<string> IconReferences(byte[] items) =>
+        IconXml(items, "item").Root!.Elements("item").Select(item => item.Attr("pic"))
+            .Where(key => key.Length != 0).ToHashSet(StringComparer.Ordinal);
+
+    // 還原舊道具定義時，可能已先撤回當時新增的圖示。
+    private void CheckNewIconReferences(byte[] before, byte[] candidate)
+    {
+        var introduced = IconReferences(candidate);
+        introduced.ExceptWith(IconReferences(before));
+        if (introduced.Count == 0) return;
+        var resources = IconXml(IconBytes(ResourcePath), "resource").Root!.Elements("resource");
+        foreach (string key in introduced)
+            if (resources.Count(r => r.Attr("key") == key && r.Attr("value") != "") != 1)
+                throw new InvalidDataException($"道具將引用未登記或重複的圖示「{key}」，請先核對資源表。");
+    }
+
+    internal sealed record IconReceipt(string Lab, string Id, string Key, int Width, int Height,
+        string Image, string Resource, string Index)
+    {
+        public string Value => $"Items/custom_{Id}";
+        public string Url => Value + ".png";
+    }
+
+    internal sealed record IconImportPlan(string File, IconReceipt Receipt, string ItemsHash)
+    {
+        public string Key => Receipt.Key;
+        public int Width => Receipt.Width;
+        public int Height => Receipt.Height;
+        public string Summary => $"匯入「{Key}」　{Width} × {Height}\n{File}\n→ {Receipt.Url}\n" +
+            "立即備份並更新此副本的 Scripts/resource.xml 與 index.xml，保留原圖。道具定義仍須另行套用。";
+    }
+
+    internal sealed record IconRestorePlan(string File, IconReceipt Receipt, int Applied, string ItemsHash)
+    {
+        public string Key => Receipt.Key;
+        public string Summary => $"撤回「{Key}」與 {Receipt.Url}\n" +
+            (Applied == 3 ? "" : "偵測到先前操作未完成，僅復原已寫入的檔案。\n") +
+            "還原此副本的資源表和索引，圖檔備份會留在 IconBackups。";
+    }
+
+    private static string IconMd5(byte[] bytes) => Convert.ToHexString(MD5.HashData(bytes)).ToLowerInvariant();
+
+    private static byte[] AppendIcon(XDocument document, byte[] original, XElement entry)
+    {
+        var root = document.Root!;
+        string newline = Encoding.UTF8.GetString(original).Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        if (root.LastNode is XText end && string.IsNullOrWhiteSpace(end.Value))
+            end.AddBeforeSelf(new XText("\n  "), entry);
+        else root.Add(new XText("\n  "), entry, new XText("\n"));
+        using var output = new MemoryStream();
+        using (var writer = XmlWriter.Create(output, new XmlWriterSettings
+        {
+            Encoding = new UTF8Encoding(original.AsSpan().StartsWith(Encoding.UTF8.GetPreamble())),
+            OmitXmlDeclaration = document.Declaration == null, NewLineChars = newline
+        })) document.Save(writer);
+        byte[] result = output.ToArray();
+        if (!XNode.DeepEquals(document, IconXml(result, entry.Name.LocalName)))
+            throw new InvalidDataException("圖示登記表重讀核對失敗。");
+        return result;
+    }
+
+    // 正向依序放入圖檔、更新索引、發布資源鍵。還原時反向處理。
+    private sealed record IconFile(string Path, byte[]? Before, byte[]? After)
+    {
+        public IconFile Reverse() => new(Path, After, Before);
+    }
+
+    private IconFile[] IconFiles(IconReceipt receipt, byte[] image, byte[] resource, byte[] index)
+    {
+        if (receipt.Lab != identity.Id || !Guid.TryParseExact(receipt.Id, "N", out _) ||
+            string.IsNullOrWhiteSpace(receipt.Key) || !receipt.Key.StartsWith("物品.", StringComparison.Ordinal) ||
+            receipt.Key.Any(char.IsControl) || Hash(image) != receipt.Image ||
+            Hash(resource) != receipt.Resource || Hash(index) != receipt.Index)
+            throw new IOException("圖示來源、備份或副本與預覽不符，請重新核對。");
+        var bitmap = WorkshopIcon.Decode(image, true);
+        if (bitmap.PixelWidth != receipt.Width || bitmap.PixelHeight != receipt.Height)
+            throw new InvalidDataException("圖示尺寸與預覽不符。");
+        var resources = IconXml(resource, "resource");
+        var entries = IconXml(index, "data");
+        if (resources.Root!.Elements("resource").Any(row => Same(row.Attr("key"), receipt.Key) ||
+                Same(row.Attr("value"), receipt.Value)) ||
+            entries.Root!.Elements("data").Any(row => Same(row.Attr("url"), receipt.Url)))
+            throw new InvalidDataException("新圖示鍵或檔名已占用，請重新選取圖片。");
+        var mapping = new XElement("resource", new XAttribute("key", receipt.Key), new XAttribute("value", receipt.Value));
+        var newResource = AppendIcon(resources, resource, mapping);
+        var script = entries.Root.Elements("data").SingleOrDefault(row => Same(row.Attr("url"), "Scripts/resource.xml"));
+        if (script?.Attribute("hash") is XAttribute hash)
+        {
+            if (!Same(hash.Value, IconMd5(resource))) throw new IOException("資源表與 index.xml 中的雜湊不符，請先核對副本。");
+            hash.Value = IconMd5(newResource);
+        }
+        var row = new XElement("data", new XAttribute("url", receipt.Url), new XAttribute("hash", IconMd5(image)),
+            new XAttribute("w", receipt.Width), new XAttribute("h", receipt.Height));
+        return [new(Path.Combine(Module, receipt.Url), null, image),
+            new(IndexPath, index, AppendIcon(entries, index, row)), new(ResourcePath, resource, newResource)];
+    }
+
+    public IconImportPlan PreviewIconImport(string file, string name)
+    {
+        using var gate = Lock();
+        SaveStore.ValidateManifest(IconBytes(Module + ".xml"));
+        file = Path.GetFullPath(file);
+        if (!Same(Path.GetExtension(file), ".png")) throw new InvalidDataException("匯入時請選擇 PNG 圖檔。");
+        if (string.IsNullOrWhiteSpace(name) || name.Any(char.IsControl))
+            throw new InvalidDataException("請先填寫道具名稱，避免換行或控制字元。");
+        string key = "物品." + XmlConvert.VerifyXmlChars(name.Trim());
+        byte[] image = IconBytes(file), resource = IconBytes(ResourcePath), index = IconBytes(IndexPath);
+        byte[] items = IconBytes(ItemsPath);
+        var keys = IconXml(resource, "resource").Root!.Elements("resource").Select(row => row.Attr("key"))
+            .Concat(IconReferences(items)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        string basis = key;
+        for (int n = 2; keys.Contains(key); n++) key = $"{basis}_{n}";
+        var bitmap = WorkshopIcon.Decode(image, true);
+        var receipt = new IconReceipt(identity.Id, Guid.NewGuid().ToString("N"), key, bitmap.PixelWidth, bitmap.PixelHeight,
+            Hash(image), Hash(resource), Hash(index));
+        _ = IconFiles(receipt, image, resource, index);
+        if (Directory.Exists(IconFolder)) Unlinked(IconFolder);
+        return new(file, receipt, Hash(items));
+    }
+
+    private IconFile[] ReadIconBackup(string file, out IconReceipt receipt)
+    {
+        string path = Path.GetFullPath(file);
+        if (!Same(Path.GetDirectoryName(path)!, IconHistory) || !path.EndsWith(".icon.json", StringComparison.OrdinalIgnoreCase))
+            throw new IOException("請選擇此副本 IconBackups 中的圖示收據。");
+        receipt = Read<IconReceipt>(path);
+        if (!Guid.TryParseExact(receipt.Id, "N", out _) || !Same(Path.GetFileName(path), receipt.Id + ".icon.json"))
+            throw new InvalidDataException("圖示收據識別資料不符。");
+        string prefix = Path.Combine(IconHistory, receipt.Id);
+        return IconFiles(receipt, IconBytes(prefix + ".png"), IconBytes(prefix + ".resource.xml"), IconBytes(prefix + ".index.xml"));
+    }
+
+    private static bool MatchesIconFile(string path, byte[]? data)
+    {
+        if (data == null) return !File.Exists(path) && !Directory.Exists(path);
+        if (!File.Exists(path)) return false;
+        Unlinked(path);
+        return Fingerprint(path) == Hash(data);
+    }
+
+    // 中斷後只接受已知的寫入順序，任何第三種內容都保留給玩家核對。
+    private int AppliedIconFiles(IconFile[] files)
+    {
+        if (Directory.Exists(IconFolder)) Unlinked(IconFolder);
+        int count = 0;
+        for (int i = 0; i < files.Length; i++)
+        {
+            var file = files[i];
+            if (count == i && MatchesIconFile(file.Path, file.After)) count++;
+            else if (!MatchesIconFile(file.Path, file.Before))
+                throw new IOException($"圖示、索引或資源表與收據不符，請按相反順序還原或先核對外部變更。{file.Path}");
+        }
+        return count;
+    }
+
+    public string ImportIcon(IconImportPlan plan)
+    {
+        using var gate = Lock();
+        var receipt = plan.Receipt;
+        if (!Guid.TryParseExact(receipt.Id, "N", out _)) throw new InvalidDataException("無效的圖示識別碼。");
+        string prefix = Path.Combine(IconHistory, receipt.Id);
+        string backup = prefix + ".icon.json";
+        if (File.Exists(backup))
+        {
+            var stored = ReadIconBackup(backup, out var previous);
+            if (previous != receipt) throw new IOException("已存在另一份圖示收據。");
+            if (AppliedIconFiles(stored) == stored.Length) return backup;
+        }
+        using var manifest = File.OpenRead(Module + ".xml");
+        using var items = File.OpenRead(ItemsPath);
+        CheckIconTarget(plan.ItemsHash, receipt.Key);
+        byte[] image = IconBytes(plan.File), resource = IconBytes(ResourcePath), index = IconBytes(IndexPath);
+        var files = IconFiles(receipt, image, resource, index);
+        if (AppliedIconFiles(files) != 0) throw new IOException($"請先核對並還原未完成的圖示操作。{backup}");
+        Directory.CreateDirectory(IconFolder);
+        Unlinked(IconFolder);
+        Directory.CreateDirectory(IconHistory);
+        Unlinked(IconHistory);
+        if (!File.Exists(backup))
+        {
+            WriteNew(prefix + ".png", image);
+            WriteNew(prefix + ".resource.xml", resource);
+            WriteNew(prefix + ".index.xml", index);
+            WriteNew(backup, JsonSerializer.SerializeToUtf8Bytes(receipt));
+        }
+        CommitIcon(files, backup);
+        return backup;
+    }
+
+    private void CheckIconTarget(string itemsHash, string key)
+    {
+        byte[] manifest = IconBytes(Module + ".xml");
+        SaveStore.ValidateManifest(manifest);
+        if (Hash(manifest) != identity.Manifest) throw new IOException("副本版本檔已變動。");
+        var items = IconBytes(ItemsPath);
+        if (Hash(items) != itemsHash) throw new IOException("道具表已變動，請重新核對圖示引用。");
+        if (IconReferences(items).Contains(key)) throw new IOException($"道具表仍引用「{key}」，請先還原或更換相關道具的圖示。");
+    }
+
+    public IconRestorePlan PreviewIconRestore(string file)
+    {
+        using var gate = Lock();
+        var files = ReadIconBackup(file, out var receipt);
+        int applied = AppliedIconFiles(files);
+        if (applied == 0) throw new IOException("這筆圖示匯入尚未生效或已經還原。");
+        string itemsHash = Hash(IconBytes(ItemsPath));
+        CheckIconTarget(itemsHash, receipt.Key);
+        return new(Path.GetFullPath(file), receipt, applied, itemsHash);
+    }
+
+    public void RestoreIcon(IconRestorePlan plan)
+    {
+        using var gate = Lock();
+        using var manifest = File.OpenRead(Module + ".xml");
+        using var items = File.OpenRead(ItemsPath);
+        var files = ReadIconBackup(plan.File, out var receipt);
+        if (receipt != plan.Receipt || plan.Applied < 1 || AppliedIconFiles(files) != plan.Applied)
+            throw new IOException("圖示或備份與還原預覽不符，請重新核對。");
+        CheckIconTarget(plan.ItemsHash, receipt.Key);
+        CommitIcon(files.Take(plan.Applied).Reverse().Select(file => file.Reverse()).ToArray(), plan.File);
+    }
+
+    private static void CommitIcon(IconFile[] files, string backup)
+    {
+        var completed = new Stack<IconFile>();
+        try
+        {
+            foreach (var file in files) WriteIconFile(file, completed);
+            foreach (var file in files)
+                if (!MatchesIconFile(file.Path, file.After)) throw new IOException($"圖示寫入後核對失敗。{file.Path}");
+        }
+        catch (Exception error) when (GameXml.Expected(error))
+        {
+            try
+            {
+                while (completed.TryPop(out var written)) WriteIconFile(written.Reverse(), null);
+            }
+            catch (Exception rollback) when (GameXml.Expected(rollback))
+            {
+                throw new IOException($"圖示變更中斷，未能完整復原，請保留並核對收據 {backup}。{error.Message} {rollback.Message}",
+                    new AggregateException(error, rollback));
+            }
+            throw new IOException($"圖示操作失敗，請核對副本及收據 {backup}。{error.Message}", error);
+        }
+    }
+
+    private static void WriteIconFile(IconFile file, Stack<IconFile>? completed)
+    {
+        string folder = Path.GetDirectoryName(file.Path)!;
+        Unlinked(folder);
+        string stage = SaveStore.StagePath(folder);
+        string displaced = SaveStore.StagePath(folder);
+        try
+        {
+            if (file.After != null) WriteNew(stage, file.After);
+            using var held = file.Before == null ? null :
+                SaveStore.OpenLock(file.Path, "圖示或登記表", FileShare.Read | FileShare.Delete);
+            if (!MatchesIconFile(file.Path, file.Before)) throw new IOException($"外部已變更，停止寫入。{file.Path}");
+            if (file.Before == null) File.Move(stage, file.Path);
+            else if (file.After == null) File.Move(file.Path, displaced);
+            else File.Replace(stage, file.Path, displaced);
+            if (file.Before != null && !MatchesIconFile(displaced, file.Before))
+                throw new IOException($"換出的檔案與預期不符，已保留於 {displaced}。");
+            completed?.Push(file);
+            if (!MatchesIconFile(file.Path, file.After)) throw new IOException($"寫入內容核對失敗。{file.Path}");
+            if (file.Before != null) SaveStore.TryDelete(displaced);
+        }
+        finally { SaveStore.TryDelete(stage); }
+    }
+}

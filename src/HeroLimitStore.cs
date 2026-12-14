@@ -24,28 +24,38 @@ internal sealed class HeroLimitStore
 
     public string Source { get; }
     public string Backup { get; }
-    public bool Enabled => CheckOrSet(null);
+    internal HeroAssemblyState State => CheckOrSet(null);
+    public bool Enabled => State.Hero900;
+    internal void SetCombat(HeroAssemblyState expected, HeroCombat settings) =>
+        CheckOrSet(null, expected, settings);
+    internal void SetLive(HeroAssemblyState expected, bool enabled) => CheckOrSet(null, expected, live: enabled);
     public void Enable() => CheckOrSet(true);
     public void Restore() => CheckOrSet(false);
 
     // 查詢、執行與中斷後重試都從磁碟重新辨認。原版備份一旦發布就不覆寫。
-    private bool CheckOrSet(bool? requested) => WithMutex(Source, () =>
+    private HeroAssemblyState CheckOrSet(bool? requested, HeroAssemblyState? expected = null, HeroCombat? combat = null, bool? live = null)
+        => WithMutex(Source, () =>
     {
-        if (requested.HasValue) RequireGameClosed();
+        combat?.Validate();
+        bool writing = requested.HasValue || combat != null || live.HasValue;
+        if (writing) RequireGameClosed(assembly: Source);
         using var source = Open(Source, "遊戲組件", ReplaceShare);
         byte[] current = Read(source);
         string fingerprint = Hash(current);
         bool original = fingerprint == HeroLimitPatch.OriginalHash;
 
         // 僅套用時核對模組。即使 SSWS 已移除，也要能還原並查回原版狀態。
-        using var version = requested == true ? Open(manifest, "SSWS.xml") : null;
+        using var version = live == true || requested == true || combat != null && combat != HeroCombat.Default
+            ? Open(manifest, "SSWS.xml") : null;
         if (version != null) ValidateManifest(Read(version));
 
         if (!HasBackup())
         {
             if (!original)
                 throw new InvalidDataException($"遊戲組件與支援的原版不符，且找不到原版備份。請核對版本與 {Backup}。");
-            if (requested == null) return false;
+            var clean = new HeroAssemblyState(false, HeroCombat.Default);
+            if (expected != null && expected != clean) throw Changed();
+            if (!writing || combat == HeroCombat.Default || live == false) return clean;
             if (requested == false)
                 throw new IOException("目前已是原版，沒有可供還原的主角 900 備份。");
             CreateBackup(current);
@@ -55,17 +65,43 @@ internal sealed class HeroLimitStore
         byte[] before = Read(backup);
         if (Hash(before) != HeroLimitPatch.OriginalHash)
             throw new InvalidDataException($"原版備份內容不符，已停止操作。請核對 {Backup}。");
-        if (original && requested != true) return false;
+        var state = original ? new HeroAssemblyState(false, HeroCombat.Default)
+            : fingerprint == HeroLimitPatch.PatchedHash ? new HeroAssemblyState(true, HeroCombat.Default)
+            : ReadCombat(current, before, fingerprint);
+        if (expected != null && expected != state) throw Changed();
+        var desired = new HeroAssemblyState(requested ?? state.Hero900, combat ?? state.Combat, live ?? state.Live);
+        if (!writing || desired == state) return state;
 
-        // Restore must work without rebuilding a DLL with the current toolchain.
-        if (!original && fingerprint != HeroLimitPatch.PatchedHash)
-            throw new InvalidDataException("遊戲組件已變更，與原版及本工具的主角 900 版本均不符。請核對遊戲更新或其他模組。");
-        bool enabled = !original;
-        if (!requested.HasValue || requested.Value == enabled) return enabled;
-
-        Replace(source, current, requested.Value ? HeroLimitPatch.Build(before) : before);
-        return requested.Value;
+        byte[] next = Build(before, desired);
+        Replace(source, current, next);
+        return desired;
     });
+
+    private static InvalidDataException Changed() =>
+        new("遊戲組件已變更，請重載並核對版本、主角 900、戰鬥設定與即時模組。");
+
+    private static byte[] Build(byte[] original, HeroAssemblyState state)
+    {
+        byte[] baseline = state.Hero900 ? HeroLimitPatch.Build(original) : original;
+        if (state.Combat != HeroCombat.Default) baseline = HeroCombatPatch.Build(baseline, state.Combat);
+        return state.Live ? LiveBattlePatch.Build(baseline, state.Hero900) : baseline;
+    }
+
+    // 只有整份組件與可信備份重建的結果一致才採信設定。換頁時仍核對組件與備份的 SHA-256。
+    private sealed record Verified(string Hash, HeroAssemblyState State);
+    private static volatile Verified? verified;
+    private static HeroAssemblyState ReadCombat(byte[] current, byte[] original, string fingerprint)
+    {
+        if (verified is { } known && known.Hash == fingerprint) return known.State;
+        bool live = LiveBattlePatch.TryRead(current, out bool base900);
+        if (!HeroCombatPatch.TryRead(current, out var combat, out bool hero900) && !live)
+            throw Changed();
+        combat.Validate();
+        var state = new HeroAssemblyState(live ? base900 : hero900, combat, live);
+        if (!current.AsSpan().SequenceEqual(Build(original, state))) throw Changed();
+        verified = new(fingerprint, state);
+        return state;
+    }
 
     private bool HasBackup()
     {
@@ -101,7 +137,7 @@ internal sealed class HeroLimitStore
         try
         {
             WriteNew(stage, next);
-            RequireGameClosed();
+            RequireGameClosed(assembly: Source);
             RejectLinks(Backup);
             Verify(stage, next, "遊戲組件暫存檔");
             Verify(Source, current, "目前的遊戲組件", source);
@@ -121,17 +157,35 @@ internal sealed class HeroLimitStore
         finally { TryDelete(stage); }
     }
 
-    private static void RequireGameClosed()
+    internal static void RequireGameClosed(string? module = null, string? assembly = null)
     {
-        Process[] games;
-        try { games = Process.GetProcessesByName("金庸群侠传X"); }
-        catch (Win32Exception error)
+        Process[] games = [];
+        try
+        {
+            games = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(GameLab.ExecutableName));
+            foreach (var game in games)
+            {
+                // 只有檔案身分確認為不同安裝，才允許離線操作另一個副本。
+                if ((module != null || assembly != null) && game.MainModule?.FileName is string exe)
+                {
+                    string root = Path.GetDirectoryName(exe)!;
+                    string running = assembly == null ? Path.Combine(root, "gamedata", "modcache", "SSWS.xml")
+                        : Path.Combine(root, GameLab.DataName, "Managed", "Assembly-CSharp.dll");
+                    string destination = assembly ?? module + ".xml";
+                    if (string.Equals(running, destination, StringComparison.OrdinalIgnoreCase))
+                        throw new IOException("請先關閉《金庸群俠傳 X》，再寫入或還原遊戲檔案。");
+                    using var active = Open(running, "執行中的遊戲檔案", ReplaceShare);
+                    using var target = Open(destination, "要寫入的遊戲檔案", ReplaceShare);
+                    if (Identity(active) != Identity(target)) continue;
+                }
+                throw new IOException("請先關閉《金庸群俠傳 X》，再寫入或還原遊戲檔案。");
+            }
+        }
+        catch (Exception error) when (error is Win32Exception or InvalidOperationException or NotSupportedException)
         {
             throw new IOException("無法確認遊戲是否已關閉，請稍後再試。", error);
         }
-        foreach (var game in games) game.Dispose();
-        if (games.Length != 0)
-            throw new IOException("請先關閉《金庸群俠傳 X》，再套用或還原主角 900。");
+        finally { foreach (var game in games) game.Dispose(); }
     }
 
     private static FileStream Open(string path, string label, FileShare share = FileShare.Read)

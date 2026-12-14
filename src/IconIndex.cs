@@ -12,12 +12,13 @@ internal sealed partial class ModLab
     public IconIndexPlan PreviewMissingIcons()
     {
         using var gate = Lock();
+        CheckPendingIcon();
         return ScanIconIndex(null).Plan;
     }
 
     private (IconIndexPlan Plan, byte[] Before, byte[] After) ScanIconIndex(List<FileStream>? held)
     {
-        SaveStore.ValidateManifest(IconBytes(Module + ".xml"));
+        CheckIconManifest();
         byte[] index = IconBytes(IndexPath), resource = IconBytes(ResourcePath);
         using var stream = new MemoryStream(index);
         var document = GameXml.Read(stream);
@@ -60,8 +61,8 @@ internal sealed partial class ModLab
             }
         }
         var lines = entries.Take(10).Select(x => $"{x.Attr("url")}　{x.Attr("w")} × {x.Attr("h")}");
-        string summary = entries.Count == 0 ? "沒有可補登的圖示。僅檢查副本內有實檔且能辨識的道具圖示。"
-            : $"將備份並在副本 index.xml 補登 {entries.Count} 張圖示，保留既有登記。\n" +
+        string summary = entries.Count == 0 ? "沒有可補登的圖示。已檢查目前來源可辨識的道具圖檔。"
+            : $"將備份並在 index.xml 補登 {entries.Count} 張圖示，影響{IconScope}，保留既有登記。\n" +
               string.Join("\n", lines) + (entries.Count > 10 ? $"\n另有 {entries.Count - 10} 張。" : "");
         var plan = new IconIndexPlan(identity.Id, Hash(index), Hash(resource), Hash(JsonSerializer.SerializeToUtf8Bytes(images)),
             entries.Count, summary);
@@ -77,6 +78,8 @@ internal sealed partial class ModLab
     public string RegisterMissingIcons(IconIndexPlan plan)
     {
         using var gate = Lock();
+        CheckOffline();
+        CheckPendingIcon(clearCompleted: true);
         using var manifest = File.OpenRead(Module + ".xml");
         using var resources = File.OpenRead(ResourcePath);
         var held = new List<FileStream>();
@@ -101,14 +104,16 @@ internal sealed partial class ModLab
     public void RestoreIconIndex(string receipt)
     {
         using var gate = Lock();
+        CheckOffline();
+        CheckPendingIcon(clearCompleted: true);
         using var manifest = File.OpenRead(Module + ".xml");
-        SaveStore.ValidateManifest(IconBytes(Module + ".xml"));
+        CheckIconManifest();
         string path = Path.GetFullPath(receipt);
         if (!Same(Path.GetDirectoryName(path)!, IconHistory) || !path.EndsWith(".index.json", StringComparison.OrdinalIgnoreCase))
-            throw new IOException("請選擇此副本 IconBackups 中的補登收據。");
+            throw new IOException("請選擇目前來源下 IconBackups 中的補登收據。");
         var info = Read<IndexReceipt>(path);
         if (info.Lab != identity.Id || !Guid.TryParseExact(info.Id, "N", out _) || !Same(Path.GetFileName(path), info.Id + ".index.json"))
-            throw new IOException("補登收據不屬於此副本或識別資料有誤。");
+            throw new IOException("補登收據不屬於目前來源或識別資料有誤。");
         byte[] original = IconBytes(Path.ChangeExtension(path, ".xml")), current = IconBytes(IndexPath);
         if (Hash(original) != info.Before || Hash(current) != info.After)
             throw new IOException("原索引備份或目前的索引已變動，請依相反順序還原。");

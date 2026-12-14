@@ -129,8 +129,23 @@ internal sealed class SaveStore
 
     internal static T WithMutex<T>(string path, Func<T> operation)
     {
+        using var gate = AcquireMutex(path);
+        return operation();
+    }
+
+    private sealed class HeldMutex(Mutex mutex) : IDisposable
+    {
+        public void Dispose()
+        {
+            try { mutex.ReleaseMutex(); }
+            finally { mutex.Dispose(); }
+        }
+    }
+
+    internal static IDisposable AcquireMutex(string path)
+    {
         string key = Hash(Encoding.UTF8.GetBytes(path.ToUpperInvariant()));
-        using var mutex = new Mutex(false, @"Local\JinYongX-Slot-" + key);
+        var mutex = new Mutex(false, @"Local\JinYongX-Slot-" + key);
         try
         {
             if (!mutex.WaitOne(0))
@@ -140,12 +155,15 @@ internal sealed class SaveStore
         {
             // 上次操作中斷。取得鎖後以目前磁碟上的檔案重新核對。
         }
-
-        try { return operation(); }
-        finally { mutex.ReleaseMutex(); }
+        catch
+        {
+            mutex.Dispose();
+            throw;
+        }
+        return new HeldMutex(mutex);
     }
 
-    private T WithLockedSlot<T>(Func<byte[], T> operation) =>
+    internal T WithLockedSlot<T>(Func<byte[], T> operation) =>
         WithMutex(Source, () =>
         {
             RejectLinks(Source);
@@ -163,6 +181,7 @@ internal sealed class SaveStore
     // 模組配套檔只讀，並在核對至替換完成期間保持開啟，限制寫入與更名。
     private string Commit(byte[] candidate)
     {
+        DirectItemStore.RequireComplete(Path.GetDirectoryName(saveDirectory)!);
         var receipt = new Receipt(1, Source, Hash(original), Hash(candidate), support!);
         string backup = CreateBackup(receipt);
         string stage = StagePath(saveDirectory);
@@ -275,13 +294,13 @@ internal sealed class SaveStore
         return (contents, receipt);
     }
 
-    private void RequireWritable()
+    internal void RequireWritable()
     {
         if (WriteBlock != null)
             throw new InvalidOperationException(WriteBlock);
     }
 
-    private void RequireOriginal(byte[] current)
+    internal void RequireOriginal(byte[] current)
     {
         if (!current.AsSpan().SequenceEqual(original))
             throw new IOException("目前選取的存檔已變更，請重新載入並核對草稿。");

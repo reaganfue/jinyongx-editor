@@ -33,7 +33,7 @@ internal sealed partial class WorkshopTable
     {
         var root = GameXml.Load(Path.Combine(ScriptsDir, def.File));
         if (root.Elements(def.Element).Count(e => e.Attr("name") == name) != 1)
-            throw new InvalidDataException($"找不到唯一的{def.Title}「{name}」。請先在目前副本套用武功，並核對原文名稱。");
+            throw new InvalidDataException($"找不到唯一的{def.Title}「{name}」。請先儲存武功定義，並核對原文名稱。");
     }
 
     private void CheckTeachingChanges(XElement source, XElement update)

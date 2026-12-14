@@ -12,7 +12,7 @@ internal sealed partial class Workshop
     private void CreateManual()
     {
         if (table == null || key == null || table.Definition.SkillKind == null) return;
-        Rules.Check(!HasEdits() && custom.IsChecked != true, "請先套用武功變更，再以副本內的武功製作秘籍。");
+        Rules.Check(!HasEdits() && custom.IsChecked != true, "請先套用武功變更，再以已儲存的武功製作秘籍。");
         var items = GetTable(WorkshopDefinition.Items);
         var design = items.Manual(table.Definition, key);
         items.Preview(design);
@@ -26,7 +26,7 @@ internal sealed partial class Workshop
         RefreshResults();
         results.ScrollIntoView(design.Key);
         details.SelectedItem = effectsTab;
-        message.Text = "已填入教學效果。請核對書名、學習參數和圖示，再套用至副本。";
+        message.Text = "已填入教學效果。請核對書名、學習參數和圖示，再按「直接儲存」或使用隔離套用。";
     }
 
     private void LoadBonuses(WorkshopDraft? draft)

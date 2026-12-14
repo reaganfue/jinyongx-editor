@@ -10,6 +10,11 @@ internal sealed partial class Workshop
     internal sealed record LabResult(ModLab Lab, string Action, string Backup, string? NewKey, string? SkillKind = null);
     internal LabResult? Result { get; private set; }
     private bool applying;
+    private readonly TextBlock directHint = new()
+    {
+        Text = "要放進原遊戲的背包，請按右上角「直接儲存」，不用選資料夾。以下操作僅用於測試副本。",
+        Visibility = Visibility.Collapsed, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 14)
+    };
 
     private void AddLab(bool allow)
     {
@@ -17,6 +22,7 @@ internal sealed partial class Workshop
         var panel = new StackPanel { Margin = new Thickness(20, 12, 20, 12) };
         var tab = new TabItem { Header = "隔離套用", Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto } };
         details.Items.Add(tab);
+        panel.Children.Add(directHint);
         void Explain(string text, bool title = false) => panel.Children.Add(new TextBlock
         {
             Text = text, FontSize = title ? 18 : 15, TextWrapping = TextWrapping.Wrap,

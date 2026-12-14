@@ -58,7 +58,7 @@ public partial class MainWindow
         string TextOf(string key) => Save.ValueOf(key) is { Length: > 0 } value ? value : "未記錄";
         Card("本局進度", Label($"地點　{TextOf("currentBigMap")}　｜　門派　{TextOf("menpai")}　｜　道德　{TextOf("daode")}　｜　周目　{TextOf("round")}"),
             Hint($"稱號　{TextOf("currentNick")}　｜　模式　{TextOf("mode")}　｜　上一事件　{TextOf("prevStory")}"),
-            Hint($"共用元寶　{SharedValue("yuanbao")}　｜　稱號清單　{string.Join("、", Books.Shared?.Elements("n").Select(n => n.Value) ?? [])}"));
+            Hint($"共用金元寶　{YuanbaoBalance}　｜　稱號清單　{string.Join("、", Books.Shared?.Elements("n").Select(n => n.Value) ?? [])}"));
         var search = Input("篩選進度鍵", "", 222);
         var filter = Choices("紀錄類別", ["好感與其他 HAOGAN 鍵","戰鬥紀錄","商店紀錄","其他進度","共用武學上限"], 228);
         var list = List("進度明細", 205);
@@ -247,10 +247,12 @@ public partial class MainWindow
         CommitDraft();
     });
 
+    private IDisposable LockDefinitions() => lab?.Lock() ?? SaveStore.AcquireMutex(Path.Combine(Books.Scripts, "items.xml"));
+
     internal string? CommitDraft()
     {
         string? backup;
-        using (lab?.Lock())
+        using (LockDefinitions())
         {
             Books.VerifySources();
             VerifyRelationSources();
@@ -275,9 +277,12 @@ public partial class MainWindow
     internal void RestoreBackup(string path)
     {
         string? backup;
-        using (lab?.Lock())
+        using (LockDefinitions())
         {
-            if (lab != null)
+            var module = Directory.GetParent(Books.Scripts)!;
+            bool hasDefinitions = lab != null || module.Parent?.Parent?.Parent is { } root &&
+                Directory.Exists(Path.Combine(root.FullName, "DefinitionBackups"));
+            if (hasDefinitions || Directory.Exists(Path.Combine(module.FullName, "DirectItemBackups")))
             {
                 Books.VerifySources();
                 var old = new SaveDraft(store!.PreviewRestore(path));
@@ -286,7 +291,7 @@ public partial class MainWindow
                         .Select(item => item.Attr("n"));
                 foreach (string name in Items(old.Root).Except(Items(Save)))
                     Check(Books.Items.ContainsKey(name), $"缺少「{name}」的定義，請先在工作室還原相符的道具表。");
-                SkillReferences.CheckRestore(Save, old.Root, Books);
+                if (hasDefinitions) SkillReferences.CheckRestore(Save, old.Root, Books);
             }
             backup = store!.Restore(path);
         }

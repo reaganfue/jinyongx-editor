@@ -7,7 +7,8 @@ using System.Xml.Linq;
 namespace JinYongX;
 
 // 索引與 WorkshopField.Node 相同，包含 skills 等非效果子元素。-1 表示新增。
-internal sealed record WorkshopEffect([property: JsonRequired] int SourceIndex, string Kind, string Name, string Args);
+internal sealed record WorkshopEffect([property: JsonRequired] int SourceIndex, string Kind, string Name, string Args,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Level = null);
 
 internal static class ItemDesign
 {
@@ -15,7 +16,8 @@ internal static class ItemDesign
 
     public static List<WorkshopEffect> Read(XElement item) =>
         item.Elements().Select((node, i) => (node, i)).Where(p => IsEffect(p.node))
-            .Select(p => new WorkshopEffect(p.i, p.node.Name.LocalName, p.node.Attr("name"), p.node.Attr("argvs"))).ToList();
+            .Select(p => new WorkshopEffect(p.i, p.node.Name.LocalName, p.node.Attr("name"), p.node.Attr("argvs"),
+                p.node.Name == "trigger" ? (string?)p.node.Attribute("lv") : null)).ToList();
 
     public static void Apply(XElement item, WorkshopDraft draft, List<WorkshopChange> changes)
     {
@@ -34,14 +36,16 @@ internal static class ItemDesign
                 previous.Kind != entry.Kind || !used.Add(entry.SourceIndex)))
                 throw new InvalidDataException("效果或條件的原始列號超出範圍、種類不符或重複。");
 
-            var effect = entry;
+            // 舊版清單沒有 lv。未指定時保留來源，明確填空時才移除。
+            var effect = entry with { Level = entry.Level ?? previous?.Level };
+            if (effect.Level != previous?.Level) ValidateLevel(effect);
             if (draft.NewKey is string newKey && entry.Kind == "require" && entry.Name is "item" or "!item")
             {
                 int comma = entry.Args.IndexOf(',');
                 if (comma >= 0 && entry.Args[..comma] == draft.Key)
-                    effect = entry with { Args = newKey + entry.Args[comma..] };
+                    effect = effect with { Args = newKey + entry.Args[comma..] };
             }
-            if (effect != previous) Validate(effect);
+            if (previous == null || effect.Name != previous.Name || effect.Args != previous.Args) Validate(effect);
             ordered.Add(effect);
         }
         if (source.SequenceEqual(ordered)) return;
@@ -70,6 +74,7 @@ internal static class ItemDesign
             if (effect.SourceIndex == -1)
             {
                 var created = new XElement(effect.Kind, new XAttribute("name", effect.Name), new XAttribute("argvs", effect.Args));
+                if (!string.IsNullOrEmpty(effect.Level)) created.SetAttributeValue("lv", effect.Level);
                 if (slots.TryPeek(out var next)) next.AddBeforeSelf(created, Indent(next));
                 else if (last != null) last.AddAfterSelf(Indent(last), created);
                 else item.Add(created);
@@ -87,6 +92,12 @@ internal static class ItemDesign
             else if (effect.Args != before.Args)
                 changes.Add(new($"{label} · {effect.Name} · 參數", before.Args, effect.Args));
             if (effect.Args != before.Args) replacement.SetAttributeValue("argvs", effect.Args);
+            if (effect.Level != before.Level)
+            {
+                replacement.SetAttributeValue("lv", effect.Level == "" ? null : effect.Level);
+                if (effect.Name == before.Name)
+                    changes.Add(new($"{label} · {effect.Name} · 等級（lv）", before.Level ?? "", effect.Level ?? ""));
+            }
             slots.Dequeue().ReplaceWith(replacement);
             last = replacement;
         }
@@ -104,14 +115,35 @@ internal static class ItemDesign
             ? new XText(text.Value) : null;
 
     private static string Describe(WorkshopEffect effect) =>
-        $"{(effect.Kind == "trigger" ? "效果" : "條件")} {effect.Name}（{effect.Args}）";
+        $"{(effect.Kind == "trigger" ? "效果" : "條件")} {effect.Name}（{effect.Args}）" +
+        (string.IsNullOrEmpty(effect.Level) ? "" : $" · 等級 {effect.Level}");
 
-    private static void Validate(WorkshopEffect effect)
+    internal static void ValidateLevel(WorkshopEffect effect)
     {
-        static bool Integer(string value) =>
-            int.TryParse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _);
-        static bool Name(string value) => !string.IsNullOrWhiteSpace(value) && value == value.Trim() &&
-            !value.Any(char.IsControl) && value.IndexOfAny(['#', ',', '|']) < 0;
+        if (effect.Kind != "trigger") throw new InvalidDataException("只有道具效果可設定等級（lv）。");
+        if (effect.Level is { Length: > 0 } && !Integer(effect.Level))
+            throw new InvalidDataException($"「{effect.Name}」的等級（lv）請留空或填整數。");
+    }
+
+    private static bool Integer(string value) =>
+        int.TryParse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _);
+
+    private static bool Name(string value) => !string.IsNullOrWhiteSpace(value) && value == value.Trim() &&
+        !value.Any(char.IsControl) && value.IndexOfAny(['#', ',', '|']) < 0;
+
+    internal static bool TryQuantity(string args, out string name, out int count, out int scope)
+    {
+        string[] parts = args.Split(',');
+        name = parts[0];
+        count = scope = 0;
+        return parts.Length is 2 or 3 && Name(name) &&
+            int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out count) && count > 0 &&
+            (parts.Length == 2 || (int.TryParse(parts[2], NumberStyles.None, CultureInfo.InvariantCulture, out scope) &&
+                scope is >= 0 and <= 6));
+    }
+
+    internal static void Validate(WorkshopEffect effect)
+    {
         if (!Name(effect.Name)) throw new InvalidDataException("請填寫效果或條件名稱，避免前後空白、換行及 #、,、|。");
         XmlConvert.VerifyXmlChars(effect.Name);
         XmlConvert.VerifyXmlChars(effect.Args);
@@ -121,13 +153,12 @@ internal static class ItemDesign
         string? error = (effect.Kind, effect.Name) switch
         {
             ("require", "item" or "!item") =>
-                parts.Length is 2 or 3 && Name(parts[0]) &&
-                int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int count) && count > 0 &&
-                (parts.Length == 2 || (int.TryParse(parts[2], NumberStyles.None, CultureInfo.InvariantCulture, out int scope)
-                    && scope is >= 0 and <= 6)) ? null : "物品名稱,正整數數量，可再加 ,0 至 ,6 指定範圍",
+                TryQuantity(effect.Args, out _, out _, out _) ? null : "物品名稱,正整數數量，可再加 ,0 至 ,6 指定範圍",
             ("require", "rolekey") => parts.All(Name) ? null : "角色鍵，多筆用半形逗號分隔",
-            ("require", "story") or ("trigger", "animation") =>
+            ("require", "story") =>
                 parts.Length == 2 && parts.All(Name) ? null : "兩個名稱，用半形逗號分隔",
+            ("trigger", "animation") =>
+                parts.Length is 1 or 2 && parts.All(Name) ? null : "動畫代碼，或以半形逗號分隔的角色名稱與動畫代碼",
             ("require", "talent") or ("trigger", "talent" or "specialskill") =>
                 Name(effect.Args) ? null : "一個名稱",
             ("require", "female" or "male") => effect.Args is "0" or "1" ? null : "0 或 1",
@@ -136,7 +167,7 @@ internal static class ItemDesign
             ("trigger", "AddHp" or "AddMp" or "RecoverHp" or "RecoverMp" or "Balls" or "AddMaxHp" or "AddMaxMp" or
                  "AddMaxBili" or "AddMaxDaofa" or "AddMaxDingli" or "AddMaxFuyuan" or "AddMaxGengu" or "AddMaxJianfa" or
                  "AddMaxQimen" or "AddMaxQuanzhang" or "AddMaxShenfa" or "AddMaxWuxing" or "anti_debuff" or
-                 "critical" or "criticalp" or "powerup_qimen" or "powerup_xianshu" or "xi") =>
+                 "critical" or "criticalp" or "att_atk" or "att_def" or "powerup_qimen" or "powerup_xianshu" or "xi") =>
                 Integer(effect.Args) ? null : "一個整數",
             ("trigger", "attack" or "defence" or "解毒") =>
                 parts.Length == 2 && parts.All(Integer) ? null : "兩個以半形逗號分隔的整數",

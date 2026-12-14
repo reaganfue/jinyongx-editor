@@ -128,29 +128,15 @@ internal static class HeroLimitPatch
             return method;
         }
         var role = module.GetType("JyGame.Role");
-        var mod = module.GetType("ModInfo");
-        var current = Method(module.GetType("JyGame.GlobalData"), "get_CurrentMod");
         var key = Field(role, "Key");
         var final = Field(role, "AttributesFinal");
         var item = Method(module.GetType("JyGame.AttributeFinalHelper"), "get_Item");
-        var equal = new MethodReference("op_Equality", types.Boolean, types.String);
-        equal.Parameters.Add(new(types.String));
-        equal.Parameters.Add(new(types.String));
         var format = new MethodReference("Format", types.String, types.String);
         format.Parameters.Add(new(types.String));
         format.Parameters.Add(new(types.Object));
         format.Parameters.Add(new(types.Object));
 
-        var hero = Add("IsHero", types.Boolean, types.String);
-        hero.Body.Variables.Add(new(mod));
-        hero.Body.InitLocals = true;
-        var no = Create(Ldc_I4_0);
-        Emit(hero, Create(Ldarg_0), Create(Ldstr, "主角"), Create(Call, equal), Create(Brfalse, no),
-            Create(Call, current), Create(Stloc_0), Create(Ldloc_0), Create(Brfalse, no),
-            Create(Ldloc_0), Create(Ldfld, Field(mod, "key")), Create(Ldstr, "SSWS"), Create(Call, equal), Create(Brfalse, no),
-            Create(Ldloc_0), Create(Ldfld, Field(mod, "version")), Create(Ldstr, "19"), Create(Call, equal), Create(Ret),
-            no, Create(Ret));
-
+        var hero = AddIsHero(module, rules);
         var limit = Add("Limit", types.Int32, types.Int32, types.String);
         var original = Create(Ldarg_0);
         Emit(limit, Create(Ldarg_1), Create(Call, hero), Create(Brfalse, original), Create(Ldc_I4, Maximum), Create(Ret),
@@ -167,6 +153,28 @@ internal static class HeroLimitPatch
             Create(Ldstr, "{0}={1}"), Create(Ldarg_0), Create(Ldarg_1), Create(Ldfld, final), Create(Ldarg_2),
             Create(Callvirt, item), Create(Box, types.Int32), Create(Call, format), Create(Ret), original, Create(Ret));
         return rules;
+    }
+
+    internal static MethodDefinition AddIsHero(ModuleDefinition module, TypeDefinition rules)
+    {
+        var types = module.TypeSystem;
+        var mod = module.GetType("ModInfo");
+        var current = Method(module.GetType("JyGame.GlobalData"), "get_CurrentMod");
+        var equal = new MethodReference("op_Equality", types.Boolean, types.String);
+        equal.Parameters.Add(new(types.String));
+        equal.Parameters.Add(new(types.String));
+        var hero = new MethodDefinition("IsHero", MethodAttributes.Public | MethodAttributes.Static, types.Boolean);
+        hero.Parameters.Add(new(types.String));
+        rules.Methods.Add(hero);
+        hero.Body.Variables.Add(new(mod));
+        hero.Body.InitLocals = true;
+        var no = Create(Ldc_I4_0);
+        Emit(hero, Create(Ldarg_0), Create(Ldstr, "主角"), Create(Call, equal), Create(Brfalse, no),
+            Create(Call, current), Create(Stloc_0), Create(Ldloc_0), Create(Brfalse, no),
+            Create(Ldloc_0), Create(Ldfld, Field(mod, "key")), Create(Ldstr, "SSWS"), Create(Call, equal), Create(Brfalse, no),
+            Create(Ldloc_0), Create(Ldfld, Field(mod, "version")), Create(Ldstr, "19"), Create(Call, equal), Create(Ret),
+            no, Create(Ret));
+        return hero;
     }
 
     private static void Emit(MethodDefinition method, params Instruction[] instructions)

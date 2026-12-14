@@ -5,6 +5,7 @@ obj/
 *.tmp
 *.bak
 EditorBackups/
+DirectItemBackups/
 save[0-9]*
 moddata.xml
 SSWS.xml

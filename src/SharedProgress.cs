@@ -13,7 +13,7 @@ internal sealed class SharedProgress
     internal sealed record Field(string? Skill, string Kind, int? Record)
     {
         public int Value => Skill == null ? Record!.Value : Math.Max(10, Record ?? 0);
-        public string Title => Skill == null ? "元寶" : $"{Kind}・{GameXml.Traditional(Skill)}";
+        public string Title => Skill == null ? Kind : $"{Kind}・{GameXml.Traditional(Skill)}";
         public override string ToString() => $"{Title}　{Value}" + (Record == null ? "（未記錄）" : "");
     }
 
@@ -104,12 +104,15 @@ internal sealed class SharedProgress
     private static bool TryValue(XElement row, out int value) =>
         int.TryParse(row.Attr("v"), NumberStyles.None, CultureInfo.InvariantCulture, out value);
 
+    internal static Field? Yuanbao(XElement? root) =>
+        root?.Elements("kv").Where(e => e.Attr("k") == "yuanbao").Take(2).ToArray() is [var row]
+            && TryValue(row, out int amount) ? new(null, "金元寶", amount) : null;
+
     private List<Field> LoadFields()
     {
         var fields = new List<Field>();
-        if (Rows(document, null).ToArray() is [var currency] && TryValue(currency, out int amount))
-            fields.Add(new(null, "元寶", amount));
-        else Issues.Add("元寶缺漏、重複或格式不明，只保留原文。");
+        if (Yuanbao(document.Root) is { } currency) fields.Add(currency);
+        else Issues.Add("金元寶缺漏、重複或格式不明，只保留原文。");
 
         var keys = new List<(string Key, string Kind)>();
         foreach (var (file, element, kind) in new[] { ("skills.xml", "skill", "外功"),
@@ -224,6 +227,7 @@ internal sealed class SharedProgress
             Hold(manifest, versionHash);
             RejectLinks(Source);
             using var shared = OpenLock(Source, "共用進度", ReplaceShare);
+            DirectItemStore.RequireComplete(module);
             VerifySlots();
             foreach (var slot in slots) Hold(Path.Combine(saves, slot.Name), slot.Digest);
             if (verifyTables)

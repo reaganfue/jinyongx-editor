@@ -20,20 +20,87 @@ internal static class Program
             string saves = Path.GetDirectoryName(slots[0])!;
             string module = Directory.GetParent(saves)!.FullName;
             string scripts = Path.Combine(module, "Scripts");
+            string gameRoot = new DirectoryInfo(module).Parent!.Parent!.Parent!.FullName;
+            if (args is [_, "--live", ..])
+            {
+                var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                LiveBattleChecks.Run(gameRoot);
+                LivePageChecks.Run(gameRoot, args.ElementAtOrDefault(2));
+                app.Shutdown();
+                return 0;
+            }
+            if (args is [_, "--workshop", ..])
+            {
+                var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                ItemTemplateChecks.Run(module);
+                ItemAuditChecks.Run(module);
+                InstalledWorkshopChecks.Run(module, args.ElementAtOrDefault(2));
+                DirectWorkshopChecks.Run(module, args.ElementAtOrDefault(2));
+                app.Shutdown();
+                return 0;
+            }
+            if (args is [_, "--relations", ..])
+            {
+                var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                TestRelationWindow(module, args.ElementAtOrDefault(2));
+                app.Shutdown();
+                return 0;
+            }
+            if (args is [_, "--companions", ..])
+            {
+                var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                CompanionChecks.Run(module, args.ElementAtOrDefault(2));
+                app.Shutdown();
+                return 0;
+            }
+            if (args is [_, "--combat", ..])
+            {
+                HeroCombatPatchChecks.Run(File.ReadAllBytes(new HeroLimitStore(gameRoot).Source));
+                HeroCombatStoreChecks.Run(gameRoot);
+                var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                TestCombatWindow(gameRoot, module, args.ElementAtOrDefault(2));
+                app.Shutdown();
+                return 0;
+            }
+            if (args is [_, "--currency" or "--shared", ..])
+            {
+                if (args[1] == "--shared")
+                {
+                    SharedChecks.Run(module);
+                    Console.WriteLine("共用進度、武學解鎖、邊界與衝突回歸通過");
+                }
+                var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                SharedChecks.TestCurrency(module, args.ElementAtOrDefault(2));
+                app.Shutdown();
+                return 0;
+            }
             if (args is [_, "--game-lab", var parent])
             {
                 string root = GameLabChecks.Real(module, new DirectoryInfo(module).Parent!.Parent!.Parent!.FullName, parent);
                 Console.WriteLine(root + ".wsb");
                 return 0;
             }
+            if (args is [_, "--direct", ..])
+            {
+                DirectStoreChecks.Run(module);
+                var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                DirectWorkshopChecks.Run(module, args.ElementAtOrDefault(2));
+                app.Shutdown();
+                Console.WriteLine("直接儲存、取消、背包定位與雙檔還原通過");
+                return 0;
+            }
             ItemDesignChecks.Run(module);
+            ItemTemplateChecks.Run(module);
+            ItemAuditChecks.Run(module);
             ItemSkillChecks.Run(module);
             IconIndexChecks.Run(module);
             WorkshopIconChecks.Run(module);
-            string gameRoot = new DirectoryInfo(module).Parent!.Parent!.Parent!.FullName;
             if (File.Exists(new HeroLimitStore(gameRoot).Source))
             {
                 HeroStoreChecks.Run(gameRoot);
+                HeroCombatPatchChecks.Run(File.ReadAllBytes(new HeroLimitStore(gameRoot).Source));
+                HeroCombatStoreChecks.Run(gameRoot);
+                LiveBattleChecks.Run(gameRoot);
                 Console.WriteLine("主角 900 組件套用、衝突與還原通過");
             }
             else Console.WriteLine("缺少遊戲組件，略過主角突破組件測試。");
@@ -53,6 +120,7 @@ internal static class Program
             SkillReferenceChecks.Run(module);
             SkillDesignChecks.Run(scripts);
             GameLabChecks.Run(module);
+            DirectStoreChecks.Run(module);
             Console.WriteLine("新品試放、藥品扣除與裝備裝卸檢查通過");
             StoreChecks.Run(saves);
             Console.WriteLine("單槽儲存、衝突與還原檢查通過");
@@ -73,7 +141,7 @@ internal static class Program
         }
     }
 
-    private static IEnumerable<T> Controls<T>(DependencyObject start) where T : DependencyObject
+    internal static IEnumerable<T> Controls<T>(DependencyObject start) where T : DependencyObject
     {
         foreach (var child in LogicalTreeHelper.GetChildren(start).OfType<DependencyObject>())
         {
@@ -82,7 +150,7 @@ internal static class Program
         }
     }
 
-    private static void Render(Window window, string? folder, string name)
+    internal static void Render(Window window, string? folder, string name)
     {
         var body = (FrameworkElement)window.Content;
         body.Measure(new Size(window.Width - 16, window.Height - 40));
@@ -225,10 +293,176 @@ internal static class Program
         Render(editor, screenshots, "StudioSkill");
         editor.Close();
         var copyEditor = new Workshop(lab.Scripts, snapshot, 0, "save0", true);
-        Check(Controls<Button>(copyEditor).Any(b => Equals(b.Content, "匯入 PNG")) &&
+        Check(Controls<Button>(copyEditor).Any(b => Equals(b.Content, "匯入圖示")) &&
             Controls<Button>(copyEditor).Any(b => Equals(b.Content, "移除副本新品")), "副本管理入口缺失");
         copyEditor.Close();
         Console.WriteLine("工作室介面、條件排序、數量、兵器試裝、寫回與還原通過");
+    }
+
+    private static void TestRelationWindow(string source, string? screenshots)
+    {
+        var temp = Directory.CreateTempSubdirectory("JinYongX-Relations-");
+        try
+        {
+            string module = Path.Combine(temp.FullName, "gamedata", "modcache", "SSWS");
+            string scripts = Directory.CreateDirectory(Path.Combine(module, "Scripts")).FullName;
+            string slots = Directory.CreateDirectory(Path.Combine(module, "saves")).FullName;
+            File.Copy(source + ".xml", module + ".xml");
+            string shared = Path.Combine(module, "moddata.xml");
+            File.Copy(Path.Combine(source, "moddata.xml"), shared);
+            foreach (string file in Directory.GetFiles(Path.Combine(source, "Scripts"), "*.xml"))
+                File.Copy(file, Path.Combine(scripts, Path.GetFileName(file)));
+            foreach (string file in MainWindow.FindSlots(source))
+                File.Copy(file, Path.Combine(slots, Path.GetFileName(file)));
+            var originals = Directory.GetFiles(slots).Append(shared).ToDictionary(p => p, File.ReadAllBytes);
+            var window = new MainWindow(temp.FullName);
+            T Find<T>(string name) where T : DependencyObject =>
+                Controls<T>(window).Single(c => AutomationProperties.GetName(c) == name);
+            Button Action(string name) => Controls<Button>(window).Single(c => Equals(c.Content, name));
+            void Press(string name)
+            {
+                var button = Action(name);
+                Check(button.IsEnabled, $"無法操作 {name}");
+                button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+
+            Press("08　好感與道德");
+            var list = Find<ListBox>("關係清單");
+            var include = Find<CheckBox>("允許新增未記錄人物");
+            var input = Find<TextBox>("關係目標值");
+            var mode = Find<ComboBox>("關係調整方式");
+            var search = Find<TextBox>("搜尋關係");
+            var filter = Find<ComboBox>("關係篩選");
+            var rows = list.Items.Cast<RelationRow>().Where(r => r.Kind == RelationKind.Person).ToArray();
+            int recorded = rows.Count(r => r.Writable);
+            Check(rows.Length == 100 && recorded > 1 && recorded < 100 && include.IsChecked == false,
+                $"V19 人物清單不符，共 {rows.Length} 位，已記錄 {recorded} 位");
+            search.Text = "黃衫女子";
+            Check(list.Items.Count == 1 && ((RelationRow)list.Items[0]).Key == "HAOGAN杨念昔", "別名搜尋不符");
+            list.SelectedIndex = 0;
+            Check(!input.IsEnabled && !Action("加入關係草稿").IsEnabled, "預設不得建立人物好感");
+            include.IsChecked = true;
+            Check(input.IsEnabled && !mode.IsEnabled, "未記錄人物只能設為");
+            include.IsChecked = false;
+            search.Text = "郭襄";
+            Press("全選可改人物");
+            Check(list.SelectedItems.Count == 1 && ((RelationRow)list.SelectedItem).Key == "HAOGAN郭襄", "全選越過搜尋範圍");
+            search.Text = "";
+            filter.SelectedIndex = 2;
+            Check(list.SelectedItems.Count == 0 && !Action("全選可改人物").IsEnabled, "篩選後殘留隱藏選取");
+            filter.SelectedIndex = 0;
+            Press("全選可改人物");
+            Check(list.SelectedItems.Count == recorded && list.SelectedItems.Cast<RelationRow>().All(r => r.Kind == RelationKind.Person && r.Writable),
+                "預設全選應限既有人物");
+            mode.SelectedIndex = 1;
+            input.Text = "5";
+            Check(Find<ListBox>("人物好感差異").Items.Count == recorded, "既有人物逐筆預覽不符");
+            include.IsChecked = true;
+            Check(list.SelectedItems.Count == 100 && !mode.IsEnabled && mode.SelectedIndex == 0 && input.Text == "",
+                "勾選新增時不可沿用增減量");
+            include.IsChecked = false;
+            Check(list.SelectedItems.Count == recorded && mode.IsEnabled, "取消新增時應移除缺欄人物");
+            include.IsChecked = true;
+            input.Text = "137";
+            Check(Find<ListBox>("人物好感差異").Items.Count == rows.Count(r => r.Raw != "137") && !window.Write.IsEnabled,
+                "全選差異數錯誤或預覽已寫入");
+            Render(window, screenshots, "AllRelations");
+            Press("加入關係草稿");
+            Check(window.Write.IsEnabled && Find<CheckBox>("允許新增未記錄人物").IsChecked == false, window.Notice.Text);
+            var target = window.FileLabel.Text;
+            var backup = window.CommitDraft()!;
+            var result = GameXml.Load(target);
+            foreach (var row in rows)
+            {
+                var node = Key(result, row.Key);
+                Check(node.Attr("v") == "137", $"好感重讀不符 {row.Key}");
+                if (row.Present) node.SetAttributeValue("v", row.Raw);
+                else node.Remove();
+            }
+            Check(XNode.DeepEquals(result, new SaveDraft(originals[target]).Root), "批次改到其他資料");
+            Check(originals.All(pair => pair.Key == target || pair.Value.SequenceEqual(File.ReadAllBytes(pair.Key))),
+                "其他槽或共用進度變更");
+            window.RestoreBackup(backup);
+            Check(originals[target].SequenceEqual(File.ReadAllBytes(target)), "無法逐位元還原好感批次");
+            window.Close();
+            Console.WriteLine($"人物好感 WPF 批次通過，已記錄 {recorded} 人，新增 {100 - recorded} 人，逐筆重讀與還原通過");
+        }
+        finally { temp.Delete(true); }
+    }
+
+    private static void TestCombatWindow(string gameRoot, string source, string? screenshots)
+    {
+        int units = HeroCombat.FromToughness(13760, 979);
+        Check(units == 531495 && HeroCombat.Toughness(13760, units) == 979 && HeroCombat.Toughness(13760, 530000) == 975,
+            "未保留截圖中防禦的隱藏精度");
+        Check(HeroCombat.Toughness(13760, units - 1) == 978 && HeroCombat.Toughness(13760, 0) == 458, "韌性換算邊界錯誤");
+        var temp = Directory.CreateTempSubdirectory("JinYongX-CombatUI-");
+        try
+        {
+            string module = Path.Combine(temp.FullName, "gamedata", "modcache", "SSWS");
+            string scripts = Directory.CreateDirectory(Path.Combine(module, "Scripts")).FullName;
+            string slots = Directory.CreateDirectory(Path.Combine(module, "saves")).FullName;
+            File.Copy(source + ".xml", module + ".xml");
+            File.Copy(Path.Combine(source, "moddata.xml"), Path.Combine(module, "moddata.xml"));
+            foreach (string file in Directory.GetFiles(Path.Combine(source, "Scripts"), "*.xml"))
+                File.Copy(file, Path.Combine(scripts, Path.GetFileName(file)));
+            foreach (string file in MainWindow.FindSlots(source))
+                File.Copy(file, Path.Combine(slots, Path.GetFileName(file)));
+            var engine = new HeroLimitStore(temp.FullName);
+            Directory.CreateDirectory(Path.GetDirectoryName(engine.Source)!);
+            File.Copy(new HeroLimitStore(gameRoot).Source, engine.Source);
+            engine.Enable();
+            var original = Directory.GetFiles(slots).Append(Path.Combine(module, "moddata.xml"))
+                .ToDictionary(p => p, File.ReadAllBytes);
+            var main = new MainWindow(temp.FullName);
+            TextBox Field(string label) => Controls<TextBox>(main).Single(c => AutomationProperties.GetName(c) == label);
+            Button Action(string label) => Controls<Button>(main).Single(c => Equals(c.Content, label));
+            void Press(string label)
+            {
+                Button button = Action(label);
+                Check(button.IsEnabled, $"按鈕未啟用 {label}");
+                button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+            if (main.RoleBox.Items.Count > 1)
+            {
+                main.RoleBox.SelectedIndex = 1;
+                Check(!Controls<Button>(main).Any(b => Equals(b.Content, "套用戰鬥設定")), "隊友不應出現主角設定");
+                main.RoleBox.SelectedIndex = 0;
+            }
+            int hp = Number(Role(GameXml.Load(main.FileLabel.Text), 0).Attr("maxhp"));
+            var attack = Field("主角攻擊");
+            var defence = Field("主角防禦百分比");
+            var toughness = Field("主角韌性");
+            Check(attack.Text == "" && defence.Text == "" && !Action("套用戰鬥設定").IsEnabled, "自然數值不可虛報為零");
+            attack.Text = "2500";
+            defence.Text = "100";
+            Check(!Action("套用戰鬥設定").IsEnabled, "不可套用 100% 防禦");
+            defence.Text = "53";
+            Check(toughness.Text == HeroCombat.Toughness(hp, 530000).ToString(), "防禦未連動韌性");
+            toughness.Text = "1";
+            Check(!Action("套用戰鬥設定").IsEnabled, "不可送出低於最低韌性的設定");
+            int target = hp == 13760 ? 979 : HeroCombat.Toughness(hp, 600000);
+            toughness.Text = target.ToString();
+            int rate = HeroCombat.FromToughness(hp, target);
+            Check(defence.Text == HeroCombat.Percent(rate), "反推防禦不符");
+            Render(main, screenshots, "Combat");
+            string prompt = "";
+            main.ConfirmCombat = text => { prompt = text; return false; };
+            Press("套用戰鬥設定");
+            Check(prompt.Contains("2500") && prompt.Contains(engine.Source) && prompt.Contains("各槽主角")
+                && engine.State == new HeroAssemblyState(true, HeroCombat.Default), "取消戰鬥變更後組件應維持原狀");
+            main.ConfirmCombat = _ => true;
+            Press("套用戰鬥設定");
+            Check(engine.State == new HeroAssemblyState(true, new HeroCombat(2500, rate)) &&
+                Field("主角韌性").Text == target.ToString() && !main.Write.IsEnabled, main.Notice.Text);
+            Press("恢復戰鬥原值");
+            Check(SaveStore.Hash(File.ReadAllBytes(engine.Source)) == HeroLimitPatch.PatchedHash,
+                "還原戰鬥設定應保留原本的 900");
+            foreach (var (path, bytes) in original) Check(File.ReadAllBytes(path).SequenceEqual(bytes), "不得變更進度");
+            main.Close();
+            Console.WriteLine($"主角戰鬥設定、預覽與反推、取消、寫回、重讀及保留 900 還原通過，生命 {hp}，韌性 {target}，防禦 {HeroCombat.Percent(rate)}%");
+        }
+        finally { temp.Delete(true); }
     }
 
     private static void CheckWindows(string source, string? screenshots)
@@ -253,6 +487,15 @@ internal static class Program
             var shared = File.ReadAllBytes(Path.Combine(module, "moddata.xml"));
 
             var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            string host = new DirectoryInfo(source).Parent!.Parent!.Parent!.FullName;
+            if (File.Exists(new HeroLimitStore(host).Source)) TestCombatWindow(host, source, screenshots);
+            InstalledWorkshopChecks.Run(source, screenshots);
+            TestRelationWindow(source, screenshots);
+            CompanionChecks.Run(source, screenshots);
+            if (File.Exists(new HeroLimitStore(host).Source)) LivePageChecks.Run(host, screenshots);
+            SharedChecks.TestCurrency(source, screenshots);
+            DirectWorkshopChecks.Run(source, screenshots);
+            Console.WriteLine("直接儲存、取消、背包定位與雙檔還原通過");
             var window = new MainWindow(gameRoot);
             var files = new HeroLimitStore(gameRoot);
             var sampleGame = new HeroLimitStore(new DirectoryInfo(source).Parent!.Parent!.Parent!.FullName);

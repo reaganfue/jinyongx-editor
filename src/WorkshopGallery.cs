@@ -14,6 +14,9 @@ internal sealed partial class Workshop
     private readonly Image sampleArt = new() { Height = 96, Width = 96, Margin = new Thickness(0, 5, 0, 8) };
     private readonly TextBlock imageInfo = Caption("");
     private readonly Button selectArt = MakeButton("使用此圖示", true);
+    private readonly Button openArt = MakeButton("開啟原圖");
+    private Button? replaceArt;
+    private readonly StackPanel iconManagement = new();
 
     private void SetupIcons()
     {
@@ -37,56 +40,84 @@ internal sealed partial class Workshop
         var buttons = new WrapPanel { Margin = new Thickness(0, 5, 0, 12) };
         actions.Children.Add(buttons);
         buttons.Children.Add(selectArt);
+        buttons.Children.Add(openArt);
+        actions.Children.Add(iconManagement);
         selectArt.Click += (_, _) =>
         {
             if (picture == null || iconKeys.SelectedItem is not WorkshopIcon icon) return;
             picture.Text = icon.Key;
-            message.Text = "已更新圖示引用。套用物品定義後，該物品才會使用新圖示。";
+            message.Text = installed == null ? "已更新圖示引用。套用物品定義後，該物品才會使用新圖示。"
+                : "已選用圖示。按右上角「直接儲存」後，遊戲才會使用此圖示。";
         };
+        openArt.Click += (_, _) => Perform(OpenOriginalArt);
         iconSearch.TextChanged += (_, _) => FilterIcons();
         iconKeys.SelectionChanged += (_, _) => PreviewSelectedIcon();
         if (lab != null && canApply)
-        {
-            var import = MakeButton("匯入 PNG");
-            var restore = MakeButton("還原圖示");
-            buttons.Children.Add(import);
-            buttons.Children.Add(restore);
-            import.Click += (_, _) => Perform(() => ImportArt(lab));
-            restore.Click += (_, _) => Perform(() => RestoreArt(lab));
-            actions.Children.Add(Caption("匯入會立即登記到目前副本，並在設計中選用。要撤回已套用的圖示，先還原引用它的物品定義。"));
-            var repair = MakeButton("檢查並補登索引");
-            var undo = MakeButton("還原補登");
-            var maintenance = new WrapPanel { Margin = new Thickness(0, 8, 0, 8) };
-            maintenance.Children.Add(repair);
-            maintenance.Children.Add(undo);
-            actions.Children.Add(maintenance);
-            repair.Click += (_, _) => Perform(() =>
-            {
-                var plan = lab.PreviewMissingIcons();
-                if (plan.Count == 0) { message.Text = plan.Summary; return; }
-                if (!ConfirmIndex(plan.Summary)) return;
-                string backup = lab.RegisterMissingIcons(plan);
-                ReloadGallery();
-                message.Text = $"已補登 {plan.Count} 筆圖示。收據　{backup}";
-            });
-            undo.Click += (_, _) => Perform(() =>
-            {
-                if (!Directory.Exists(lab.IconHistory)) throw new IOException("尚無索引備份。");
-                var file = new OpenFileDialog { InitialDirectory = lab.IconHistory, Filter = "補登收據|*.index.json" };
-                if (file.ShowDialog(this) != true || !ConfirmIndex($"還原至補登前的圖示索引？\n{file.FileName}")) return;
-                lab.RestoreIconIndex(file.FileName);
-                ReloadGallery();
-                message.Text = "已還原補登前的索引。";
-            });
-        }
-        else actions.Children.Add(Caption(lab == null
-            ? "來源可選用現有圖示。若要匯入 PNG，先將設計套用至隔離副本，再從副本開啟工作室。"
+            EnableIconManagement(lab);
+        else iconManagement.Children.Add(Caption(lab == null
+            ? "來源可供查閱並選用圖示。從主畫面開啟可寫入的 SSWS V19 槽，或建立並開啟隔離副本後，可管理圖示。"
             : "請先處理主畫面草稿，再重開工作室管理副本圖示。"));
         ReloadGallery();
     }
 
-    private bool ConfirmIndex(string text) => MessageBox.Show(this, text + "\n\n只影響目前隔離副本的 index.xml。繼續嗎？",
-        "確認圖示索引", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
+    internal void EnableInstalledIcons(ModLab lab) => EnableIconManagement(lab);
+
+    private void EnableIconManagement(ModLab lab)
+    {
+        iconManagement.Children.Clear();
+        var buttons = new WrapPanel { Margin = new Thickness(0, 5, 0, 8) };
+        var import = MakeButton("匯入圖示");
+        var restore = MakeButton("還原圖示");
+        buttons.Children.Add(import);
+        replaceArt = MakeButton("替換此圖示的映射");
+        buttons.Children.Add(replaceArt);
+        buttons.Children.Add(restore);
+        iconManagement.Children.Add(buttons);
+        import.Click += (_, _) => Perform(() => ImportArt(lab, null));
+        replaceArt.Click += (_, _) => Perform(() =>
+        {
+            if (iconKeys.SelectedItem is WorkshopIcon icon) ImportArt(lab, icon.Key);
+        });
+        restore.Click += (_, _) => Perform(() => RestoreArt(lab));
+        iconManagement.Children.Add(Caption(lab.IsInstalled
+            ? "原遊戲各槽共用圖示資源。請先關閉遊戲，確認後立即寫入，重新啟動後讀取。"
+            : "圖示操作立即寫入目前隔離副本。新匯入的圖示可從設計中選用。"));
+        var repair = MakeButton("檢查並補登索引");
+        var undo = MakeButton("還原補登");
+        var maintenance = new WrapPanel { Margin = new Thickness(0, 8, 0, 8) };
+        maintenance.Children.Add(repair);
+        maintenance.Children.Add(undo);
+        iconManagement.Children.Add(maintenance);
+        repair.Click += (_, _) => Perform(() =>
+        {
+            var plan = lab.PreviewMissingIcons();
+            if (plan.Count == 0) { message.Text = plan.Summary; return; }
+            if (!ConfirmArt(lab, "確認圖示索引", plan.Summary)) return;
+            directCatalog?.VerifySources();
+            string backup = lab.RegisterMissingIcons(plan);
+            RefreshArtwork(picture?.Text);
+            message.Text = $"已補登 {plan.Count} 筆圖示。收據　{backup}";
+        });
+        undo.Click += (_, _) => Perform(() =>
+        {
+            if (!Directory.Exists(lab.IconHistory)) throw new IOException("尚無索引備份。");
+            var file = new OpenFileDialog { InitialDirectory = lab.IconHistory, Filter = "補登收據|*.index.json" };
+            if (file.ShowDialog(this) != true || !ConfirmArt(lab, "確認還原補登",
+                $"還原補登前的 index.xml，影響{lab.IconScope}。\n{file.FileName}")) return;
+            directCatalog?.VerifySources();
+            lab.RestoreIconIndex(file.FileName);
+            RefreshArtwork(picture?.Text);
+            message.Text = "已還原補登前的索引。";
+        });
+        PreviewSelectedIcon();
+    }
+
+    private bool ConfirmArt(ModLab lab, string title, string summary)
+    {
+        if (lab.IsInstalled) summary += $"\n\n原遊戲位置　{lab.Root}\n請先關閉遊戲，寫入後重啟。";
+        return MessageBox.Show(this, summary, title, MessageBoxButton.YesNo,
+            MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
+    }
 
     private void ReloadGallery()
     {
@@ -102,6 +133,8 @@ internal sealed partial class Workshop
             iconKeys.ItemsSource = gallery;
             imageInfo.Text = ex.Message;
             selectArt.IsEnabled = false;
+            openArt.IsEnabled = false;
+            if (replaceArt != null) replaceArt.IsEnabled = false;
         }
     }
 
@@ -117,16 +150,20 @@ internal sealed partial class Workshop
     {
         sampleArt.Source = null;
         selectArt.IsEnabled = false;
+        openArt.IsEnabled = false;
+        if (replaceArt != null) replaceArt.IsEnabled = false;
         if (iconKeys.SelectedItem is not WorkshopIcon icon)
         {
             imageInfo.Text = "沒有符合的圖示。";
             return;
         }
+        if (replaceArt != null) replaceArt.IsEnabled = true;
         try
         {
             sampleArt.Source = icon.Preview();
             imageInfo.Text = $"{icon.Key}\n{icon.Status}";
             selectArt.IsEnabled = picture != null;
+            openArt.IsEnabled = sampleArt.Source != null;
         }
         catch (Exception ex) when (GameXml.Expected(ex)) { imageInfo.Text = ex.Message; }
     }
@@ -145,40 +182,66 @@ internal sealed partial class Workshop
         glyph.Visibility = art.Source == null ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private bool ConfirmImage(string summary) =>
-        MessageBox.Show(this, summary + "\n\n只會更新目前副本的圖檔、資源表與索引。繼續嗎？",
-            "確認副本圖示變更", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
-
-    private void ImportArt(ModLab lab)
+    private void OpenOriginalArt()
     {
-        if (picture == null || key == null) throw new InvalidOperationException("請先選擇有圖示欄位的道具。");
-        var picker = new OpenFileDialog { Title = "選擇要匯入的 PNG", Filter = "PNG 圖片|*.png" };
+        if (iconKeys.SelectedItem is not WorkshopIcon icon || icon.Preview() is not { } image) return;
+        var preview = new Window
+        {
+            Owner = this, Title = icon.Key, Width = 560, Height = 460,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Content = new ScrollViewer
+            {
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Content = new Image { Source = image, Width = image.PixelWidth, Height = image.PixelHeight }
+            }
+        };
+        preview.ShowDialog();
+    }
+
+    private void ImportArt(ModLab lab, string? replacedKey)
+    {
+        if (replacedKey == null && (picture == null || key == null))
+            throw new InvalidOperationException("請先選擇有圖示欄位的道具。");
+        var picker = new OpenFileDialog { Title = "選擇要匯入的圖片", Filter = "支援的圖片|*.png;*.jpg;*.jpeg;*.gif;*.webp" };
         if (picker.ShowDialog(this) != true) return;
-        var plan = lab.PreviewIconImport(picker.FileName, custom.IsChecked == true ? newKey.Text : key);
-        if (!ConfirmImage(plan.Summary)) return;
+        var plan = replacedKey == null ? lab.PreviewIconImport(picker.FileName, custom.IsChecked == true ? newKey.Text : key!)
+            : lab.PreviewIconReplacement(picker.FileName, replacedKey);
+        if (!ConfirmArt(lab, "確認匯入圖示", plan.Summary)) return;
+        directCatalog?.VerifySources();
         string receipt = lab.ImportIcon(plan);
-        RefreshArtwork(plan.Key);
+        RefreshArtwork(replacedKey == null ? plan.Key : picture?.Text);
+        if (replacedKey != null && gallery.FirstOrDefault(icon => icon.Key == replacedKey) is { } replaced)
+        {
+            iconKeys.SelectedItem = replaced;
+            iconKeys.ScrollIntoView(replaced);
+        }
         message.Text = $"圖示已登記。備份收據　{receipt}";
     }
 
     private void RestoreArt(ModLab lab)
     {
-        if (!Directory.Exists(lab.IconHistory)) throw new IOException("目前副本尚無圖示備份。");
-        var picker = new OpenFileDialog { Title = "選擇副本圖示收據", Filter = "圖示收據|*.icon.json", InitialDirectory = lab.IconHistory };
+        if (!Directory.Exists(lab.IconHistory)) throw new IOException("目前來源尚無圖示備份。");
+        var picker = new OpenFileDialog { Title = "選擇圖示收據", Filter = "圖示收據|*.icon.json", InitialDirectory = lab.IconHistory };
         if (picker.ShowDialog(this) != true) return;
         var plan = lab.PreviewIconRestore(picker.FileName);
-        if (!ConfirmImage(plan.Summary)) return;
+        if (!ConfirmArt(lab, "確認還原圖示", plan.Summary)) return;
+        directCatalog?.VerifySources();
         lab.RestoreIcon(plan);
-        RefreshArtwork(picture?.Text == plan.Key ? fieldRows.Single(r => r.Id == "pic").Original : picture?.Text);
-        message.Text = "已撤回副本圖示並還原資源表與索引。";
+        RefreshArtwork(plan.Receipt.Replaces == null && picture?.Text == plan.Key
+            ? fieldRows.FirstOrDefault(r => r.Id == "pic")?.Original : picture?.Text);
+        message.Text = "已撤回圖示並還原資源表與索引。";
     }
 
     private void RefreshArtwork(string? reference)
     {
         ArtworkChanged = true;
         var fresh = new WorkshopTable(scriptsDir, WorkshopDefinition.Items);
-        Rules.Check(fresh.SourceSha256 == table?.SourceSha256, "圖示操作已完成，但道具表已另有變動。請重開工作室核對。");
-        tables[WorkshopDefinition.Items] = table = fresh;
+        if (tables.TryGetValue(WorkshopDefinition.Items, out var previous))
+            Rules.Check(fresh.SourceSha256 == previous.SourceSha256, "圖示操作已完成，但道具表已另有變動。請重開工作室核對。");
+        RefreshDirectCatalog();
+        tables[WorkshopDefinition.Items] = fresh;
+        if (table?.Definition == WorkshopDefinition.Items) table = fresh;
         ReloadGallery();
         if (picture != null && reference != null) picture.Text = reference;
         UpdateArtwork(reference);

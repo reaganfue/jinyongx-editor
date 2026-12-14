@@ -5,13 +5,13 @@ using System.Xml.Linq;
 
 namespace JinYongX;
 
-// 只有本工具建立並與完整路徑綁定的 SSWS 副本，才可替換資料表。
+// 隔離副本由標記驗證，原安裝則由工作室明確綁定選取的 SSWS 槽位。
 internal sealed partial class ModLab
 {
     private const string Prefix = "JinYongX-Lab-";
     private const string Marker = "JinYongX-Lab.json";
     private sealed record Identity(string Id, string Root, string Source, string Manifest, string? InitialItems = null);
-    private sealed record Receipt(string Id, string File, string Before, string After, string? Design);
+    private sealed record Receipt(string Id, string File, string Before, string After, string? Design, string[]? Batch = null);
     internal sealed record RestorePlan(string File, string Before, string After, string Summary);
     private readonly Identity identity;
     public string Root => identity.Root;
@@ -172,8 +172,9 @@ internal sealed partial class ModLab
     private static WorkshopDefinition Definition(string name) =>
         WorkshopDefinition.All.SingleOrDefault(t => t.File == name) ?? throw new InvalidDataException("不支援此定義表。");
 
-    internal FileStream Lock()
+    internal IDisposable Lock()
     {
+        if (installedSlot != null) return LockInstalled(installedSlot);
         if (FromScripts(Scripts)?.identity != identity) throw new IOException("隔離副本已變更。");
         // 整個操作期間鎖住副本識別，並阻止同時透過修改器重複套用。
         return new FileStream(Path.Combine(Root, Marker), FileMode.Open, FileAccess.Read, FileShare.None);
@@ -182,10 +183,23 @@ internal sealed partial class ModLab
     public string Apply(WorkshopDraft draft)
     {
         using var gate = Lock();
-        var def = Definition(draft.File);
+        return ApplyDesigns(Definition(draft.File), [draft], null);
+    }
+
+    internal string ApplyItems(WorkshopDraft[] drafts)
+    {
+        using var gate = Lock();
+        if (!IsInstalled || drafts.Length == 0 || drafts.Any(d => d.File != WorkshopDefinition.Items.File))
+            throw new InvalidOperationException("整批儲存僅適用原遊戲道具表。");
+        return ApplyDesigns(WorkshopDefinition.Items, drafts, drafts.Select(d => d.NewKey ?? d.Key).ToArray());
+    }
+
+    private string ApplyDesigns(WorkshopDefinition def, WorkshopDraft[] drafts, string[]? batch)
+    {
+        var draft = drafts[0];
         string path = Path.Combine(Scripts, def.File);
         Unlinked(path);
-        byte[] design = JsonSerializer.SerializeToUtf8Bytes(draft);
+        byte[] design = batch == null ? JsonSerializer.SerializeToUtf8Bytes(draft) : JsonSerializer.SerializeToUtf8Bytes(drafts);
         string current = Fingerprint(path);
         if (current != draft.SourceSha256 && Directory.Exists(History))
         {
@@ -200,23 +214,23 @@ internal sealed partial class ModLab
             }
         }
         var table = new WorkshopTable(Scripts, def);
-        byte[] updated = table.Candidate(draft);
-        return Replace(def, table.SourceSha256, updated, design);
+        byte[] updated = table.Candidates(drafts, appendItem: IsInstalled);
+        return Replace(def, table.SourceSha256, updated, design, batch);
     }
 
     private (Receipt Receipt, byte[] Data) Backup(string file)
     {
         var path = Path.GetFullPath(file);
         if (!Same(Path.GetDirectoryName(path)!, History) || !Same(Path.GetExtension(path), ".xml"))
-            throw new IOException("請選擇本副本 DefinitionBackups 中的原表。");
+            throw new IOException("請選擇目前目錄的 DefinitionBackups 中的原表。");
         Unlinked(path);
         var info = Read<Receipt>(Path.ChangeExtension(path, ".receipt.json"));
         var def = Definition(info.File);
-        byte[] original = SaveStore.ReadFile(path, "副本定義備份");
+        byte[] original = SaveStore.ReadFile(path, "定義備份");
         string target = Path.Combine(Scripts, def.File);
         Unlinked(target);
         if (info.Id != identity.Id || Hash(original) != info.Before || Fingerprint(target) != info.After)
-            throw new IOException("副本、備份或目前表格與收據不符，已停止還原。");
+            throw new IOException("目標位置、備份或目前表格與收據不符，已停止還原。");
         return (info, original);
     }
 
@@ -235,12 +249,22 @@ internal sealed partial class ModLab
         if (Hash(active) != info.After) throw new IOException("資料表已變動，請重新核對。");
         var now = Rows(active, definition.Element);
         var old = Rows(original, definition.Element);
-        var differences = now.Keys.Union(old.Keys).Select(key =>
+        var changedKeys = now.Keys.Union(old.Keys).Where(key => !now.ContainsKey(key) || !old.ContainsKey(key)
+            || !now[key].SequenceEqual(old[key], XNode.EqualityComparer)).ToArray();
+        if (info.Batch != null)
+        {
+            if (definition != WorkshopDefinition.Items || changedKeys.Length != info.Batch.Length ||
+                !changedKeys.ToHashSet(StringComparer.Ordinal).SetEquals(info.Batch))
+                throw new IOException("整批備份與收據內的道具不符。");
+            return new(info.File, info.Before, info.After, $"還原整批 {changedKeys.Length} 件道具（" +
+                string.Join("、", changedKeys.Take(8)) + (changedKeys.Length > 8 ? "等）" : "）"));
+        }
+        var differences = changedKeys.Select(key =>
         {
             if (!now.ContainsKey(key)) return $"恢復「{key}」";
             if (!old.ContainsKey(key)) return $"撤回「{key}」";
-            return now[key].SequenceEqual(old[key], XNode.EqualityComparer) ? null : $"還原「{key}」的參數";
-        }).OfType<string>().ToArray();
+            return $"還原「{key}」的參數";
+        }).ToArray();
         if (definition == WorkshopDefinition.Items && differences.Length == 2 &&
             now.Keys.Except(old.Keys).Count() == 1 && old.Keys.Except(now.Keys).Count() == 1)
             return new(info.File, info.Before, info.After, string.Join("，", differences));
@@ -255,7 +279,7 @@ internal sealed partial class ModLab
         var (info, bytes) = Backup(file);
         if (info.File != preview.File || info.Before != preview.Before || info.After != preview.After)
             throw new IOException("備份與還原預覽不符。");
-        return Replace(Definition(info.File), info.After, bytes, null);
+        return Replace(Definition(info.File), info.After, bytes, null, info.Batch);
     }
 
     internal bool SupportsItemManagement => identity.InitialItems != null;
@@ -265,6 +289,7 @@ internal sealed partial class ModLab
         using var gate = Lock();
         var items = new WorkshopTable(Scripts, WorkshopDefinition.Items);
         if (items.SourceSha256 != expected) throw new IOException("道具表已變動，請重開工作室。");
+        if (IsInstalled) return Replace(WorkshopDefinition.Items, expected, items.RenameOrRemove(name, replacement), null);
         // The earliest verified table is the baseline for this lab. Never remove
         // a built-in key: the game may also use it in story and Lua resources.
         if (!Directory.Exists(History)) throw new IOException("本副本還沒有可管理的新品。");
@@ -284,9 +309,11 @@ internal sealed partial class ModLab
         return Replace(WorkshopDefinition.Items, expected, items.RenameOrRemove(name, replacement), null);
     }
 
-    private string Replace(WorkshopDefinition def, string expected, byte[] candidate, byte[]? design)
+    private string Replace(WorkshopDefinition def, string expected, byte[] candidate, byte[]? design, string[]? batch = null)
     {
         string path = Path.Combine(Scripts, def.File);
+        Unlinked(path);
+        if (IsInstalled) RequireFinishedIcon(Root);
         using var held = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         using var manifest = File.OpenRead(Module + ".xml");
         if (Convert.ToHexString(SHA256.HashData(manifest)) != identity.Manifest)
@@ -307,7 +334,7 @@ internal sealed partial class ModLab
         var changed = oldKeys.Except(newKeys).Concat(newKeys.Except(oldKeys)).ToArray();
         if (def == WorkshopDefinition.Items)
         {
-            CheckNewIconReferences(before, candidate);
+            if (!IsInstalled) CheckNewIconReferences(before, candidate);
             foreach (string removed in oldKeys.Except(newKeys))
                 if (next.Descendants("require").Any(r => r.Attr("name") is "item" or "!item" &&
                     r.Attr("argvs").Split(',')[0].Trim() == removed))
@@ -330,6 +357,14 @@ internal sealed partial class ModLab
                 Unlinked(slot);
                 locks.Add(File.OpenRead(slot));
             }
+            if (IsInstalled && def == WorkshopDefinition.Items)
+            {
+                string resource = Path.Combine(Scripts, "resource.xml");
+                Unlinked(resource);
+                locks.Add(File.OpenRead(resource));
+                CheckNewIconReferences(before, candidate);
+                GuardInstalledItems(current, next, locks);
+            }
             CheckSkillReferences(def, current, next, def.SkillKind == null ? null : changed.SingleOrDefault(), slots, locks);
             foreach (var name in def == WorkshopDefinition.Items ? changed : Array.Empty<string>())
             {
@@ -344,9 +379,9 @@ internal sealed partial class ModLab
             Unlinked(History);
             string id = $"{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Path.GetFileNameWithoutExtension(def.File)}-{Guid.NewGuid():N}";
             string backup = Path.Combine(History, id + ".xml");
-            var receipt = new Receipt(identity.Id, def.File, expected, Hash(candidate), design == null ? null : Hash(design));
+            var receipt = new Receipt(identity.Id, def.File, expected, Hash(candidate), design == null ? null : Hash(design), batch);
             WriteNew(backup, before);
-            if (design != null) WriteNew(Path.ChangeExtension(backup, ".jxdraft.json"), design);
+            if (design != null) WriteNew(Path.ChangeExtension(backup, batch == null ? ".jxdraft.json" : ".batch.json"), design);
             WriteNew(Path.ChangeExtension(backup, ".receipt.json"), JsonSerializer.SerializeToUtf8Bytes(receipt));
             string stage = Path.Combine(Scripts, "." + id + ".tmp");
             string displaced = Path.ChangeExtension(backup, ".displaced");
@@ -358,6 +393,7 @@ internal sealed partial class ModLab
                     throw new IOException("表格或槽位已變動，請重新核對。");
                 try
                 {
+                    CheckOffline();
                     File.Replace(stage, path, displaced);
                     if (Fingerprint(displaced) != expected || Fingerprint(path) != receipt.After ||
                         !slots.SequenceEqual(MainWindow.FindSlots(Module)))
@@ -367,7 +403,7 @@ internal sealed partial class ModLab
                 catch (Exception error) when (GameXml.Expected(error))
                 {
                     string previous = File.Exists(displaced) ? $"換出的檔案另存於 {displaced}，請保留並比對。" : "";
-                    throw new IOException($"請先重開副本核對替換結果。備份位於 {backup}。{previous}{error.Message}", error);
+                    throw new IOException($"請先重開工作室核對替換結果。備份位於 {backup}。{previous}{error.Message}", error);
                 }
             }
             finally { if (File.Exists(stage)) File.Delete(stage); }

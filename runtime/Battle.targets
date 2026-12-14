@@ -1,0 +1,18 @@
+<Project>
+  <!-- Unity 的舊版 Mono 只使用 mscorlib，遊戲型別由安裝時核對，建置不需要遊戲檔案。 -->
+  <Target Name="BuildBattleRuntime" BeforeTargets="AssignTargetPaths">
+    <PropertyGroup>
+      <BattleLib>$(SystemRoot)\Microsoft.NET\Framework\v2.0.50727\mscorlib.dll</BattleLib>
+      <BattleLib Condition="!Exists('$(BattleLib)')">$(SystemRoot)\Microsoft.NET\Framework\v4.0.30319\mscorlib.dll</BattleLib>
+      <BattleOutput>$(IntermediateOutputPath)JinYongX.BattleRuntime.dll</BattleOutput>
+    </PropertyGroup>
+    <ItemGroup>
+      <BattleSources Include="$(MSBuildThisFileDirectory)*.cs" />
+      <EmbeddedResource Include="$(BattleOutput)" LogicalName="JinYongX.BattleRuntime.dll" WithCulture="false" />
+    </ItemGroup>
+    <MakeDir Directories="$(IntermediateOutputPath)" />
+    <Csc Sources="@(BattleSources)" References="$(BattleLib)" OutputAssembly="$(BattleOutput)"
+         NoStandardLib="true" NoConfig="true" LangVersion="5" Optimize="true" Deterministic="true"
+         TargetType="library" />
+  </Target>
+</Project>

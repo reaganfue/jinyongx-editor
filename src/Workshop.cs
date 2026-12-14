@@ -21,6 +21,7 @@ internal sealed partial class Workshop : Window
     private string? key;
     private List<FieldRow> fieldRows = [];
     private WorkshopDraft? cleanDraft;
+    private bool fromBlank;
     private bool updating;
     private bool scanning;
     private int referenceVersion;
@@ -29,6 +30,8 @@ internal sealed partial class Workshop : Window
     {
         this.scriptsDir = Path.GetFullPath(scriptsDir);
         InitializeComponent();
+        ConfirmDirect = text => MessageBox.Show(this, text, "確認寫回遊戲", MessageBoxButton.YesNo,
+            MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
         canApply = allowLab;
         sourcePath.Text = this.scriptsDir;
         sourcePath.ToolTip = sourcePath.Text;
@@ -47,6 +50,7 @@ internal sealed partial class Workshop : Window
         limitOnly.Unchecked += (_, _) => RefreshResults();
         jumpApply.Click += (_, _) => details.SelectedItem = details.Items.Cast<TabItem>().Single(t => Equals(t.Header, "隔離套用"));
         SetupIcons();
+        AddManagement();
         if (snapshot != null) AddTrial(snapshot, actor, slot);
         AddLab(allowLab);
 
@@ -57,14 +61,20 @@ internal sealed partial class Workshop : Window
         search.TextChanged += (_, _) => RefreshResults();
         custom.Checked += (_, _) => UpdateMode();
         custom.Unchecked += (_, _) => UpdateMode();
-        newKey.TextChanged += (_, _) => { InvalidatePreview(); InvalidateReferences(); };
+        newKey.TextChanged += (_, _) =>
+        {
+            if (!updating) message.Text = "";
+            InvalidatePreview();
+            InvalidateReferences();
+        };
 
         showPreview.Click += (_, _) => Perform(ShowPreview);
         save.Click += (_, _) => Perform(SaveDesign);
         export.Click += (_, _) => Perform(ExportTest);
         scanSelected.Click += async (_, _) => await ScanReferences(key);
         scanCustom.Click += async (_, _) => await ScanReferences(newKey.Text);
-        Closing += (_, args) => args.Cancel = applying || (Result == null && !AllowDiscard());
+        PreviewKeyDown += WorkshopShortcut;
+        Closing += (_, args) => args.Cancel = applying || (Result == null && DirectResult == null && (!AllowDiscard() || !AllowDiscardBatch()));
         tableSelector.SelectedIndex = 0;
     }
 
@@ -161,8 +171,10 @@ internal sealed partial class Workshop : Window
         UpdateControls(() =>
         {
             // Resolve editable fields before replacing the current selection.
+            if (draft?.FromBlank == true)
+                draft = draft with { Effects = draft.Effects ?? [], Skills = draft.Skills ?? [] };
             List<FieldRow> rows = table is not null && selection is not null
-                ? table.Fields(selection).Where(f => table.Definition != WorkshopDefinition.Items || f.Node < 0).Select(field => new FieldRow(field, draft?.Values.GetValueOrDefault(field.Id))).ToList()
+                ? table.Fields(selection, draft?.FromBlank == true).Where(f => table.Definition != WorkshopDefinition.Items || f.Node < 0).Select(field => new FieldRow(field, draft?.Values.GetValueOrDefault(field.Id))).ToList()
                 : [];
             string? impact = null;
             string[] users = [];
@@ -173,13 +185,14 @@ internal sealed partial class Workshop : Window
                 xml = table.SourceXml(selection);
             }
 
+            fromBlank = draft?.FromBlank == true;
             key = selection;
             fieldRows = rows;
             message.Text = "";
             subject.Text = key != null ? GameXml.Traditional(key) : "選擇道具或招式";
             subject.ToolTip = key;
             bool item = table?.Definition == WorkshopDefinition.Items;
-            custom.IsEnabled = key is not null;
+            custom.IsEnabled = key is not null && !fromBlank;
             custom.Content = item ? "複製為新品" : "複製為新武功";
             newKeyLabel.Text = item ? "新品名稱" : "武功名稱";
             AutomationProperties.SetName(newKey, item ? "新品名稱鍵" : "新武功名稱鍵");
@@ -197,6 +210,7 @@ internal sealed partial class Workshop : Window
             LoadEffects(draft);
             LoadAttachedSkills(draft);
             cleanDraft = key is null ? null : Draft();
+            RefreshDirectActions();
         });
     }
 
@@ -206,16 +220,16 @@ internal sealed partial class Workshop : Window
         var values = fieldRows.Where(row => !removed.Contains(row.Node) && (row.Value != row.Original || copy && row.Id == "drop"))
             .ToDictionary(row => row.Id, row => row.Value);
         return new WorkshopDraft(1, table!.Definition.File, table.SourceSha256, key!,
-            copy ? newKey.Text : null, values, EffectChanges(),
-            itemSkills.SequenceEqual(originalSkills) ? null : itemSkills.ToList(),
-            bonuses.Count == 0 ? null : bonuses.ToList(), removed.Count == 0 ? null : removed.Order().ToArray());
+            copy ? newKey.Text : null, values, fromBlank ? effects.ToList() : EffectChanges(),
+            !fromBlank && itemSkills.SequenceEqual(originalSkills) ? null : itemSkills.ToList(),
+            bonuses.Count == 0 ? null : bonuses.ToList(), removed.Count == 0 ? null : removed.Order().ToArray(), fromBlank);
     }
 
     internal bool HasEdits()
     {
         if (key is null || cleanDraft is null) return false;
         WorkshopDraft current = Draft();
-        return current.NewKey != cleanDraft.NewKey ||
+        return current.FromBlank != cleanDraft.FromBlank || current.NewKey != cleanDraft.NewKey ||
             !(current.Bonuses ?? []).SequenceEqual(cleanDraft.Bonuses ?? []) ||
             !(current.RemovedTriggers ?? []).SequenceEqual(cleanDraft.RemovedTriggers ?? []) ||
             !(current.Effects ?? originals).SequenceEqual(cleanDraft.Effects ?? originals) ||
@@ -252,7 +266,7 @@ internal sealed partial class Workshop : Window
         if (skill)
         {
             scope.Text = copy ? "保留原招式。套用後可教給選定的隊員，再從這門武功製成秘籍。"
-                : "修改原招式會影響副本內所有使用者。製作秘籍前請先套用武學變更。";
+                : "修改原招式會影響各槽所有使用者。製作秘籍前請先套用武學變更。";
             if (table?.Definition == WorkshopDefinition.Specials)
                 scope.Text += " 專屬腳本可能綁定原名，請實測。";
         }
@@ -260,8 +274,9 @@ internal sealed partial class Workshop : Window
         {
             scope.Text = copy
                 ? "給新品一個獨立名稱。原品會保留，隨機掉落預設關閉。"
-                : "修改同款會影響副本各槽。若要與原品並存，請勾選「複製為新品」。";
+                : "修改同款會影響各槽。若要與原品並存，請勾選「複製為新品」。";
         }
+        UpdateDirectMode(item, copy);
         InvalidateReferences();
         InvalidatePreview();
     }
@@ -294,9 +309,11 @@ internal sealed partial class Workshop : Window
         {
             string module = Path.GetDirectoryName(scriptsDir)!;
             var report = await Task.Run(() => ItemReferences.Scan(module, requestedKey));
+            string dependencies = installed != null && requestedKey == key
+                ? await Task.Run(() => DescribeItemUses(installed.ItemUses(requestedKey))) : "";
             if (version == referenceVersion)
             {
-                references.Text = RenderReferences(report);
+                references.Text = dependencies + RenderReferences(report);
                 references.ScrollToHome();
             }
         }
@@ -354,7 +371,8 @@ internal sealed partial class Workshop : Window
             ? "目前沒有變更。"
             : string.Join(Environment.NewLine, changes.Select(change => $"{change.Label}　{change.Before} → {change.After}"));
         preview.Text = $"{draft.NewKey ?? draft.Key}{Environment.NewLine}{scope.Text}{Environment.NewLine}{Environment.NewLine}" +
-            summary + $"{Environment.NewLine}{Environment.NewLine}匯出會建立新的測試目錄。遊戲載入與效果待實測。";
+            summary + "\n\n" + string.Join("\n", table.ItemTemplateWarnings(draft)) +
+            "\n預計寫入的 XML\n" + table.PreviewXml(draft);
         details.SelectedItem = diffTab;
         message.Text = "";
     }
@@ -420,6 +438,7 @@ internal sealed partial class Workshop : Window
 
     private void InvalidatePreview()
     {
+        if (!updating) RefreshDirectActions();
         trialResult.Clear();
         preview.Text = "請按「檢查差異」更新預覽。";
     }

@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -81,6 +82,7 @@ public partial class MainWindow
                 : field is "level" or "exp" or "leftpoint" ? Hint("剩餘點數在遊戲內分配到六維。自然升級發放 2 點，直接改等級只寫入等級。")
                 : Hint("點選上方數值編輯存檔基值。保留既有高值，遊戲載入後可能依本版設定調整。"));
 
+        if (Person.Attr("key") == "主角") ShowHeroCombat();
         ShowGrowth();
 
         string silver = Save.ValueOf("money");
@@ -89,8 +91,63 @@ public partial class MainWindow
         var moneyDiff = Warning("");
         int Total() => Target(silver, money.Text, moneyMode.SelectedIndex);
         Watch(moneyDiff, () => $"{silver} → {Total()}", money, moneyMode);
-        Card("全隊銀兩", Row(moneyMode, money, ActionButton("調整銀兩", () => Stage(Money(Save, Total())), true), moneyDiff),
-            Hint($"此操作只影響目前進度。元寶　{SharedValue("yuanbao")}，可至「共用進度」另行調整。"));
+        var silverLabel = Label("銀兩", 16, "#15584D", true);
+        silverLabel.MinWidth = 48;
+        var silverButton = ActionButton("調整銀兩", () => Stage(Money(Save, Total())), true);
+        silverButton.MinWidth = 105;
+        var silverRow = Row(silverLabel, moneyMode, money, silverButton, moneyDiff, Hint("本槽草稿"));
+        const string title = "全隊銀兩與金元寶";
+        if (SharedProgress.Yuanbao(Books.Shared) is not { } currency)
+        {
+            Card(title, silverRow, Hint("金元寶無法辨識。請開啟包含有效共用進度的 SSWS V19 遊戲資料夾。"));
+            return;
+        }
+        var goldMode = Choices("金元寶調整方式", ["設為", "增加", "減少"], 88);
+        string balance = currency.Value.ToString();
+        var gold = Input("金元寶目標值", balance, 145);
+        var goldDiff = Warning("");
+        int GoldTarget() => Target(balance, gold.Text, goldMode.SelectedIndex);
+        var adjust = ActionButton("調整金元寶", () => WriteYuanbao(currency, GoldTarget()), true);
+        Watch(goldDiff, () =>
+        {
+            adjust.IsEnabled = false;
+            int target = GoldTarget();
+            adjust.IsEnabled = !draft!.Dirty && target != currency.Value;
+            return $"{balance} → {target}";
+        }, gold, goldMode);
+        Card(title, silverRow, Row(Label("金元寶", 16, "#96651A", true), goldMode, gold, adjust, goldDiff,
+            Hint(lab == null ? "全槽共用" : "副本各槽共用")),
+            Hint(draft!.Dirty ? "請先寫回或撤銷本槽草稿，再調整金元寶。" :
+                "金元寶由所有槽位與周目共用。確認後立即備份並寫回，可從「共用進度」還原。"));
+    }
+
+    private string YuanbaoBalance => SharedProgress.Yuanbao(Books.Shared)?.Value.ToString() ?? "未辨識";
+
+    private void WriteYuanbao(SharedProgress.Field expected, int target)
+    {
+        Check(!draft!.Dirty && store is { WriteBlock: null }, "請先處理本槽草稿並開啟可寫入的進度。");
+        Check(target != expected.Value, "金元寶數量沒有變動。");
+        string module = Path.GetDirectoryName(Books.Scripts)!;
+        if (lab == null) HeroLimitStore.RequireGameClosed(module);
+        var shared = new SharedProgress(module);
+        Check(shared.Fields.SingleOrDefault(f => f.Skill == null) == expected, "金元寶已變動，請重載後核對餘額。");
+        shared.Stage(expected, target.ToString(), 0);
+        if (!SharedWindow.Confirm(this, shared, lab != null, "寫回共用進度", shared.Changes)) return;
+        if (lab == null) HeroLimitStore.RequireGameClosed(module);
+        string? backup = shared.Save();
+        string path = store!.Source;
+        string result = backup == null ? "磁碟餘額已相同，略過寫入。" : $"備份　{backup}";
+        try
+        {
+            Open(DirectoryMode ? WorkingFolder : path, path, true);
+            Check(SharedProgress.Yuanbao(Books.Shared)?.Value == target, "重讀餘額與目標不符。");
+            Status($"金元寶　{expected.Value} → {target}。" +
+                (lab == null ? "請重啟遊戲核對各槽。" : "只影響隔離副本。") + "\n" + result);
+        }
+        catch (Exception error) when (GameXml.Expected(error))
+        {
+            Status($"共用檔已處理，請重載核對，勿重複增減。{error.Message}\n{result}", true);
+        }
     }
 
     private void ShowGrowth()
@@ -137,9 +194,6 @@ public partial class MainWindow
     }
 
     private static string Recorded(string value) => value.Length == 0 ? "未記錄" : value;
-
-    private string SharedValue(string key) =>
-        Books.Shared?.Elements("kv").FirstOrDefault(k => k.Attr("k") == key)?.Attr("v") ?? "未記錄";
 
     private void ShowSkills()
     {

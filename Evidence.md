@@ -2,6 +2,35 @@
 
 [回到功能決策](README.md) · [功能規格](FeatureSpec.md) · [驗收計畫](DevelopmentPlan.md)
 
+## 0.8.0　SSWS V19 戰場判定
+
+- 本機 `battles.xml` 有 825 場戰鬥定義。組件的 `BattleField.Sprites` 列出當局單位，`BattleSprite.Team` 取自 `BattleRole.Team`。此版按 1 判我方、2 判敵方，其他值略過。角色名字、存檔隊員排序、是否手控及當下誰行動均不決定陣營。角色倒下以 `IsDead` 和生命值判斷。
+- `BattleField.Init` 重設場次。`Update` 僅在等待行動、下一人行動及 AI 至 Acting 狀態取樣。劇情、勝敗和未知狀態不生效。狀態取自 `Status` 與增益清單，行動條取自 `Sp`。武學清單沿用 `GetAvaliableSkills`，`SkillCdRecover` 清除技能的 `CurrentCd`，保留道具冷卻。
+- 生命、內力、怒氣會同步至角色。鎖定保留遊戲原有 setter，維持生命及內力當前上限、怒氣 100。負面狀態依 `IsDebuff` 分類，額外模組狀態須逐項確認。傷害調整只介入 `AttackLogic.Attack` 主攻的正值傷害分支，倍率結果捨去小數並限制在 Int32 內，保留遊戲後續復活判定。
+- 組件驗證以原版 SHA-256 前綴 `9CEF7A80` 和 900 版前綴 `573AC211` 為對照。實作核對完整雜湊或從已知原版逐位元組重建。只把內嵌模組的靜態類別移入遊戲，建置用型別及測試驅動器不移入。此版與遊戲內附 mscorlib 2.0 的 61 個成員引用簽章相符。
+- 上述為本機靜態檢查與模擬依據。Unity 執行期的目錄解析、失焦、動畫及勝負結算仍須以隔離進度測試。
+
+## 0.7.0　社群物品編輯器與 SSWS V19 的差異
+
+對照 [Mikessking/jyx-mod-item-editor 的 item_editor.py](https://github.com/Mikessking/jyx-mod-item-editor/blob/main/item_editor.py)（本次檢視的檔案物件 `72fc415ffeb3dc1564008695f7daaf7674041694`）與本機明文資料。沿用本專案 C#、WPF 及備份收據，授權見 [ThirdPartyNotices.txt](src/ThirdPartyNotices.txt)。社群工具處理物品與圖示。選槽、入袋、三類武學與秘籍為本專案功能。
+
+- 原始三槽樣本有 567 件物品，另以含一件自創物品的 568 件單槽副本核對。商店使用 `sale/@name`，角色使用 `items/item/@name`，劇情有 `ITEM` 動作及 `have_item` 條件。另核對道具數量條件與各槽持有。加密表、Lua、引擎內部與外部模組無法證明無引用。
+- 移植九種範本、數量條件、效果等級、附帶武學及進階欄位。社群範本的 `att_atk`、`att_def` 和 V19 既有的 `attack`、`defence` 不同。V19 樣本未見類別 13、14，類別 11 有丹藥用途。保留原文並提示，禮包、暗器、武學秘籍不預填未核實的劇情、動畫及招式參數。
+- 整批暫存需明確選取，術語與快捷鍵見[操作手冊](QuickStart.md)。圖示以 Windows 解碼轉 PNG，WebP 取決於系統解碼器。圖示與定義分開確認。原安裝寫入需可辨識的 SSWS V19 槽位，未擴大到其他 MOD 或平台。
+
+## 0.6.4　人物好感的依據
+
+在 SSWS V19 的 `storys.xml`、`globaltrigger.xml` 解析有效 XML 節點，僅取 `HAOGAN` 動作與 `haogan_less_than`、`haogan_more_than` 條件中能分離對象和整數的值。排除劇情計數與門派，對上 87 個唯一角色鍵。另有兩筆動作用 `杨念昔#10`，唯一顯示名對上 `roles.xml` 的 `黄衫女子`，故只用 `HAOGAN杨念昔`。
+
+兩份不同階段的 V19 進度另有 12 個相同人物鍵，原值均為 50。郭襄、阿朱、周芷若、趙敏、阿碧、趙靈兒、林月如、李筱筠、林青兒、阿奴、蓋羅嬌、北丑皆以原文精確對上唯一角色鍵及其姓名。即使存在同名分身，仍只列原鍵。合計 100 人。未記錄不推定為 50 或 0。下一步在隔離遊戲對照有無新增紀錄的對話結果及另存重讀，確認遊戲是否重設或截斷。
+
+## 0.6.3　主角戰鬥面板與開著遊戲讀槽
+
+- SSWS V19 的 `Roles` 主角行有 `maxhp`、`maxmp`、`level`、`exp`、六維及四系。截圖的 5 級、13760 生命、7840 內力及 220 經驗可在樣本核對。未發現三個獨立的面板存檔欄位。
+- 靜態檢查原版及主角 900 基底。`RolePanelUI`、`TeamRoleItemUI` 的 `Refresh` 和 `Refresh2` 使用 `Role.get_Attack`、`Role.get_Defence` 和 `Defencep`。`Role.get_Defence` 呼叫 `GetdefenceDescAttack`，把減傷率 p 寫到 `Defencep`。韌性取 `int(maxhp / (1 - p) / 30)`，面板防禦取 `int(p * 100)`。反推採百萬分之一為單位，取能對應目標整數的最低率。這是編輯器輸入精度，不能還原原始浮點值。
+- `BattleField.SetRoleBattleValue` 呼叫角色的 `SetRoleBattleValue`。`AttackLogic.GetAttackResult` 及 `GetAttackResult_AttackAnalog` 使用 `attackValue`，分別加半額與全額至兩個攻擊項。減傷使用戰鬥防禦值經 `defenceDescAttack` 換算，再加 `EquipmentDefencePercent`。修改器保留原計算，以目標攻擊減自然攻擊的差補入固定加成，以目標減傷率減初始基礎減傷率設定後一項。狀態與戰鬥修正仍能改變最終結果。
+- 開著遊戲時曾成功以唯讀權限取得 `save0`、`moddata.xml` 與 `SSWS.xml` 的單槽核對用分享模式。這僅代表當時可以讀取。`SavePanelUI.GetSaveItem` 以 `SaveManager.GetSaveForList` 建立清單，點選後再經 `SaveManager.GetSave` 讀檔，交由 `RuntimeData.Load` 還原。角色、銀兩和背包等單槽變更預期可在重讀該槽後生效。舊當局繼續存檔可能覆蓋變更。尚未在正式遊戲寫入或驗證當局效果。
+
 ## 0.6.0　武功、秘籍與測試包
 
 - SSWS V19 的外功、內功和特殊技能分別以 `skills.xml/skill`、`internal_skills.xml/internal_skill` 和 `special_skills.xml/special_skill` 定義。個人所學用 `sk`、`i`、`sp`。範本的 `unique` 屬於母招，獨立特殊技能另有定義表。原有名稱可能另被腳本引用。

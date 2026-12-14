@@ -9,4 +9,9 @@
   <ItemGroup>
     <ProjectReference Include="..\src\JinYongX.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Remove="Simulation\FakeBattle.cs" />
+    <BattleSources Include="Simulation\FakeBattle.cs" />
+  </ItemGroup>
+  <Import Project="..\runtime\Battle.targets" />
 </Project>

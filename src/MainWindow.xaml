@@ -1,7 +1,7 @@
 <Window x:Class="JinYongX.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    Title="金庸群俠傳 X　｜　無雙版存檔修改器　0.6.0"
+    Title="金庸群俠傳 X　｜　無雙版存檔修改器　0.8.0"
     WindowStartupLocation="CenterScreen" Width="1200" Height="825" MinWidth="980" MinHeight="610"
     Background="#F5F4EF" Foreground="#193D37" FontFamily="Microsoft JhengHei UI" FontSize="15"
     UseLayoutRounding="True" SnapsToDevicePixels="True" Closing="OnClosing">
@@ -122,6 +122,14 @@
       <Setter Property="VerticalContentAlignment" Value="Center"/>
     </Style>
 
+    <DataTemplate x:Key="RelationTemplate">
+      <StackPanel Orientation="Horizontal" ToolTip="{Binding Key}">
+        <TextBlock Text="{Binding Title}" Width="118" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
+        <TextBlock Text="{Binding ValueText}" MinWidth="72" Margin="0,0,8,0"/>
+        <TextBlock Text="{Binding Key}" Opacity="0.78" FontSize="13" VerticalAlignment="Center"/>
+      </StackPanel>
+    </DataTemplate>
+
     <Style TargetType="ListBox">
       <Setter Property="Background" Value="#FBFCFA"/>
       <Setter Property="BorderBrush" Value="{StaticResource Rule}"/>
@@ -154,7 +162,7 @@
         <StackPanel DockPanel.Dock="Bottom" Margin="0,7,0,0">
           <Border Height="1" Background="#385C53"/>
           <TextBlock x:Name="VersionLabel" Foreground="{StaticResource Gold}" FontSize="13" Margin="10,8,0,0"/>
-          <TextBlock Foreground="#C1D7CC" FontSize="12" Margin="10,4,0,0" Text="0.6.0　檔案測試版"/>
+          <TextBlock Foreground="#C1D7CC" FontSize="12" Margin="10,4,0,0" Text="0.8.0　測試版"/>
         </StackPanel>
 
         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">

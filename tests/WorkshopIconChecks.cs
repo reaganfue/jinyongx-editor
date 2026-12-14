@@ -1,5 +1,6 @@
 using System.IO;
 using System.Security.Cryptography;
+using System.Text.Json;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Xml.Linq;
@@ -111,6 +112,111 @@ internal static class WorkshopIconChecks
             Console.WriteLine("圖示預覽、PNG 登記、占用回復、引用阻擋及中斷還原通過");
         }
         finally { temp.Delete(true); }
+        RunInstalled(module);
+    }
+
+    private static void RunInstalled(string module)
+    {
+        var temp = Directory.CreateTempSubdirectory("JinYongX-Installed-Icons-");
+        try
+        {
+            string installed = Path.Combine(temp.FullName, "gamedata", "modcache", "SSWS");
+            string scripts = Directory.CreateDirectory(Path.Combine(installed, "Scripts")).FullName;
+            string images = Directory.CreateDirectory(Path.Combine(installed, "Items")).FullName;
+            string saves = Directory.CreateDirectory(Path.Combine(installed, "saves")).FullName;
+            string slot = Path.Combine(saves, "save0"), other = Path.Combine(saves, "save1");
+            string[] samples = MainWindow.FindSlots(module);
+            File.Copy(samples[0], slot);
+            File.Copy(samples.ElementAtOrDefault(1) ?? samples[0], other);
+            File.Copy(module + ".xml", installed + ".xml");
+            File.Copy(Path.Combine(module, "moddata.xml"), Path.Combine(installed, "moddata.xml"));
+            File.Copy(Path.Combine(module, "Scripts", "items.xml"), Path.Combine(scripts, "items.xml"));
+            File.WriteAllText(Path.Combine(temp.FullName, GameLab.ExecutableName), "測試用辨識檔");
+            var untouched = Directory.GetFiles(saves).Append(Path.Combine(installed, "moddata.xml"))
+                .Append(Path.Combine(scripts, "items.xml")).ToDictionary(path => path, File.ReadAllBytes);
+
+            string original = Path.Combine(images, "original.jpg"), resource = Path.Combine(scripts, "resource.xml");
+            string index = Path.Combine(installed, "index.xml"), community = Path.Combine(temp.FullName, "community.gif");
+            var originalFrame = BitmapFrame.Create(BitmapSource.Create(2, 2, 96, 96, PixelFormats.Bgra32, null, new byte[16], 8));
+            var communityFrame = BitmapFrame.Create(BitmapSource.Create(5, 4, 96, 96, PixelFormats.Bgra32, null, new byte[80], 20));
+            SaveImage(original, new JpegBitmapEncoder(), originalFrame);
+            SaveImage(community, new GifBitmapEncoder(), communityFrame);
+            SaveImage(Path.Combine(images, "missing.png"), new PngBitmapEncoder(), communityFrame);
+            byte[] originalImage = File.ReadAllBytes(original);
+            const string key = "物品.小还丹";
+            File.WriteAllText(resource, $"""
+                <root>
+                  <resource key="{key}" value="Items/original" note="保留" />
+                  <resource key="物品.共用" value="Items/original" />
+                  <resource key="物品.待補登" value="Items/missing" />
+                </root>
+                """);
+            byte[] beforeResource = File.ReadAllBytes(resource);
+            File.WriteAllText(index, $"""
+                <root>
+                  <data url="Items/original.jpg" hash="{Md5(originalImage)}" w="2" h="2" />
+                  <data url="Scripts/resource.xml" hash="{Md5(beforeResource)}" />
+                </root>
+                """);
+            byte[] beforeIndex = File.ReadAllBytes(index);
+            var lab = ModLab.OpenInstalled(new SaveStore(slot));
+            Check(lab.IsInstalled && ModLab.FromScripts(scripts) == null, "原遊戲入口須由實際槽位開啟");
+            Check(ModLab.Icons(scripts).Single(icon => icon.Key == key).Preview()?.PixelWidth == 2, "原始 JPEG 須可預覽");
+            var indexPlan = lab.PreviewMissingIcons();
+            var plan = lab.PreviewIconReplacement(community, key);
+            Check(plan.Receipt.Replaces == "Items/original" && plan.Width == 5 && plan.Height == 4
+                && plan.Summary.Contains("各個存檔槽") && !Directory.Exists(lab.IconHistory), "預覽應列出共享影響、圖示差異，且不寫入");
+            string backup = lab.ImportIcon(plan);
+            string custom = Path.Combine(installed, plan.Receipt.Url);
+            byte[] imported = File.ReadAllBytes(custom), updatedIndex = File.ReadAllBytes(index);
+            Check(WorkshopIcon.Decode(imported, true).PixelWidth == 5 && lab.ImportIcon(plan) == backup,
+                "原遊戲 GIF 應轉為 PNG，重送仍使用同一收據");
+            var entries = GameXml.Load(resource).Elements("resource").ToArray();
+            Check(entries[0].Attr("value") == plan.Receipt.Value && entries[0].Attr("note") == "保留" &&
+                  entries[1].Attr("value") == "Items/original" && originalImage.SequenceEqual(File.ReadAllBytes(original)),
+                "替換映射應保留同圖的其他鍵、自訂欄位及原圖檔");
+            var acrossSlots = ModLab.OpenInstalled(new SaveStore(other));
+            acrossSlots.RestoreIcon(acrossSlots.PreviewIconRestore(backup));
+            Check(beforeResource.SequenceEqual(File.ReadAllBytes(resource)) && beforeIndex.SequenceEqual(File.ReadAllBytes(index)),
+                "換槽仍須可用同一收據復原共享圖示");
+
+            // 在提交圖檔及索引之後中斷，保留實際產生的收據與原始備份。
+            File.WriteAllBytes(custom, imported);
+            File.WriteAllBytes(index, updatedIndex);
+            string pending = Path.Combine(lab.IconHistory, "pending-icon.json");
+            File.WriteAllBytes(pending, JsonSerializer.SerializeToUtf8Bytes(new { plan.Receipt.Lab, plan.Receipt.Id }));
+            Reject(() => acrossSlots.PreviewIconImport(original, "另一圖示"), "圖示操作不得交錯寫入");
+            Reject(() => acrossSlots.RegisterMissingIcons(indexPlan), "圖示部分寫入時不得補登索引");
+            var interrupted = acrossSlots.PreviewIconRestore(backup);
+            Check(interrupted.Applied == 2, "須辨識已套用的兩個檔案");
+            acrossSlots.RestoreIcon(interrupted);
+            Check(!File.Exists(pending) && !File.Exists(custom), "還原後應移除中斷紀錄和匯入圖檔");
+
+            var jpeg = lab.PreviewIconImport(original, "測試 JPEG");
+            string jpegReceipt = lab.ImportIcon(jpeg);
+            Check(WorkshopIcon.Decode(File.ReadAllBytes(Path.Combine(installed, jpeg.Receipt.Url)), true).PixelWidth == 2,
+                "原遊戲 JPEG 應轉為 PNG");
+            lab.RestoreIcon(lab.PreviewIconRestore(jpegReceipt));
+            string invalid = Path.Combine(temp.FullName, "invalid.webp");
+            File.WriteAllBytes(invalid, originalImage);
+            Reject(() => lab.PreviewIconImport(invalid, "測試 WebP"), "副檔名與內容不符時須拒絕");
+
+            Check(indexPlan.Count == 1, "原遊戲須列出可補登的實體圖檔");
+            string indexReceipt = lab.RegisterMissingIcons(indexPlan);
+            Check(GameXml.Load(index).Elements("data").Any(row => row.Attr("url") == "Items/missing.png"), "原遊戲應可補登索引");
+            lab.RestoreIconIndex(indexReceipt);
+            Check(beforeResource.SequenceEqual(File.ReadAllBytes(resource)) && beforeIndex.SequenceEqual(File.ReadAllBytes(index)) &&
+                untouched.All(pair => pair.Value.SequenceEqual(File.ReadAllBytes(pair.Key))), "原遊戲圖示還原須保留槽位、共用紀錄與道具定義");
+            Console.WriteLine("原遊戲圖示替換、GIF／JPEG 轉檔、跨槽還原、中斷鎖定及補登通過");
+        }
+        finally { temp.Delete(true); }
+    }
+
+    private static void SaveImage(string path, BitmapEncoder encoder, BitmapFrame frame)
+    {
+        encoder.Frames.Add(frame);
+        using var file = File.Create(path);
+        encoder.Save(file);
     }
 
     private static string Md5(byte[] bytes) => Convert.ToHexString(MD5.HashData(bytes)).ToLowerInvariant();

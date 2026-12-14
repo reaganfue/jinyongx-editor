@@ -28,7 +28,8 @@ internal sealed record WorkshopDraft(int Schema, string File, string SourceSha25
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<WorkshopEffect>? Effects = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<ItemSkill>? Skills = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<SkillBonus>? Bonuses = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int[]? RemovedTriggers = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int[]? RemovedTriggers = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool FromBlank = false);
 
 internal sealed record WorkshopChange(string Label, string Before, string After);
 
@@ -38,6 +39,12 @@ internal sealed partial class WorkshopTable
     {
         ["desc"] = "說明", ["type"] = "類別代碼", ["level"] = "品級", ["price"] = "基礎表價",
         ["cd"] = "冷卻", ["talent"] = "天賦", ["pic"] = "圖示引用", ["drop"] = "隨機掉落"
+    };
+
+    private static readonly Dictionary<string, string> ItemAdvancedFields = new()
+    {
+        ["buff"] = "附加狀態（buff）", ["parameters"] = "額外參數（parameters）",
+        ["box"] = "箱子參數（box）", ["round"] = "回合參數（round）", ["CanzhangSkill"] = "殘章武學（CanzhangSkill）"
     };
 
     private static readonly Dictionary<string, string> SkillFields = new()
@@ -140,9 +147,10 @@ internal sealed partial class WorkshopTable
         }).ToArray();
     }
 
-    public IReadOnlyList<WorkshopField> Fields(string key)
+    public IReadOnlyList<WorkshopField> Fields(string key, bool fromBlank = false)
     {
         XElement row = Row(key);
+        if (fromBlank) row = BlankItem(row);
         var fields = new List<WorkshopField>();
         var names = Definition == WorkshopDefinition.Items ? ItemFields :
             Definition == WorkshopDefinition.Skills ? SkillFields :
@@ -152,6 +160,10 @@ internal sealed partial class WorkshopTable
             if (row.Attribute(attribute) != null || attribute == "drop")
                 fields.Add(new(attribute, -1, attribute, label, row.Attr(attribute), RootRule(attribute), RootHint(attribute)));
         }
+        if (Definition == WorkshopDefinition.Items)
+            foreach ((string attribute, string label) in ItemAdvancedFields)
+                fields.Add(new(attribute, -1, attribute, label, row.Attr(attribute),
+                    attribute is "box" or "round" ? "optional-integer" : "", RootHint(attribute)));
 
         foreach (var (node, index) in row.Elements().Select((node, index) => (node, index)))
         {
@@ -195,6 +207,8 @@ internal sealed partial class WorkshopTable
     public string SourceXml(string key) => Row(key).ToString();
 
     public IReadOnlyList<WorkshopChange> Preview(WorkshopDraft draft) => Prepare(draft).Changes;
+
+    public string PreviewXml(WorkshopDraft draft) => Prepare(draft).Row.ToString();
 
     // 此流程只有進度快照與私有圖鑑，不持有 SaveStore 或主視窗的草稿。
     public string Trial(WorkshopDraft draft, byte[] snapshot, int actor, int count)
@@ -257,20 +271,34 @@ internal sealed partial class WorkshopTable
         return log.AppendLine().Append("副本編碼與重讀通過，其他物品、詞綴與隊友已核對。試放結果已丟棄，主畫面草稿與遊戲均未變更。").ToString();
     }
 
-    internal byte[] Candidate(WorkshopDraft draft)
+    internal byte[] Candidate(WorkshopDraft draft, bool appendItem = false) => Candidates([draft], appendItem);
+
+    internal byte[] Candidates(IReadOnlyList<WorkshopDraft> drafts, bool appendItem)
+    {
+        CheckSource();
+        var output = new XDocument(document);
+        var targets = new HashSet<string>(StringComparer.Ordinal);
+        if (drafts.Count == 0) throw new InvalidOperationException("請先暫存道具。");
+        foreach (var draft in drafts)
+        {
+            string name = draft.NewKey ?? draft.Key;
+            if (!targets.Add(name)) throw new InvalidDataException($"「{name}」重複出現在同一批。");
+            ApplyDraft(output, draft, appendItem);
+        }
+        return EncodeTable(output);
+    }
+
+    private void ApplyDraft(XDocument output, WorkshopDraft draft, bool appendItem)
     {
         var (updated, changes) = Prepare(draft);
         if (changes.Count == 0) throw new InvalidOperationException("沒有可匯出的變更。");
-        CheckSource();
-
-        var output = new XDocument(document);
         XElement source = output.Root!.Elements(Definition.Element)
             .Single(row => (string?)row.Attribute("name") == draft.Key);
         if (draft.NewKey is null)
             source.ReplaceWith(updated);
-        else if (Definition.SkillKind != null)
+        else if (Definition.SkillKind != null || appendItem)
         {
-            // 避免新武學插入範本之後，改變原有各招在表內的排列位置。
+            // 新武學及直接儲存的新品放在表尾，保留原有排列位置。
             var last = output.Root!.Elements(Definition.Element).Last();
             if (last.PreviousNode is XText indent && string.IsNullOrWhiteSpace(indent.Value))
                 last.AddAfterSelf(new XText(indent.Value), updated);
@@ -280,8 +308,6 @@ internal sealed partial class WorkshopTable
             source.AddAfterSelf(new XText(whitespace.Value), updated);
         else
             source.AddAfterSelf(updated);
-
-        return EncodeTable(output);
     }
 
     internal byte[] RenameOrRemove(string name, string? replacement)
@@ -407,9 +433,12 @@ internal sealed partial class WorkshopTable
             throw new InvalidDataException("設計稿與本次開啟的來源表版本不同，請選用相符的 Scripts。");
         if ((draft.Effects is not null || draft.Skills is not null) && Definition != WorkshopDefinition.Items)
             throw new InvalidDataException("只有道具表支援編輯效果、條件及附帶技能清單。");
+        if (draft.FromBlank && (Definition != WorkshopDefinition.Items || draft.NewKey is null))
+            throw new InvalidDataException("從空白建立的設計稿須使用道具表及獨立新品名稱。");
 
         XElement source = Row(draft.Key);
-        XElement update = new(source);
+        XElement basis = draft.FromBlank ? BlankItem(source) : source;
+        XElement update = new(basis);
         var changes = new List<WorkshopChange>();
         if (draft.NewKey is string newKey)
         {
@@ -422,11 +451,11 @@ internal sealed partial class WorkshopTable
             else if (rows.Keys.Any(key => string.Equals(key, newKey, StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidDataException($"「{newKey}」已是來源表的道具名稱鍵。");
             update.SetAttributeValue("name", newKey);
-            changes.Add(new(item ? "新品名稱鍵" : "新武功名稱鍵", draft.Key, newKey));
+            changes.Add(new(item ? "新品名稱鍵" : "新武功名稱鍵", draft.FromBlank ? "（新增）" : draft.Key, newKey));
             if (item) update.SetAttributeValue("drop", "false");
         }
 
-        var fields = Fields(draft.Key).ToDictionary(field => field.Id, StringComparer.Ordinal);
+        var fields = Fields(draft.Key, draft.FromBlank).ToDictionary(field => field.Id, StringComparer.Ordinal);
         XElement[] children = update.Elements().ToArray();
         foreach ((string id, string value) in draft.Values)
         {
@@ -441,20 +470,23 @@ internal sealed partial class WorkshopTable
             if (value == field.Original && field.Rule != "drop") continue;
             Validate(field, value);
             XElement element = field.Node < 0 ? update : children[field.Node];
-            element.SetAttributeValue(field.Attribute, value);
+            element.SetAttributeValue(field.Attribute,
+                Definition == WorkshopDefinition.Items && field.Node < 0 && value.Length == 0 &&
+                ItemAdvancedFields.ContainsKey(field.Attribute) ? null : value);
             if (field.Rule != "drop") changes.Add(new(field.Label, field.Original, value));
         }
         if (Definition == WorkshopDefinition.Items)
         {
             if (draft.Bonuses != null || draft.RemovedTriggers != null) throw new InvalidDataException("道具不可使用武學分級效果。");
-            string? originalDrop = (string?)source.Attribute("drop");
+            string? originalDrop = (string?)basis.Attribute("drop");
             string? drop = (string?)update.Attribute("drop");
             if (drop != null && originalDrop != drop)
                 changes.Add(new(draft.NewKey == null ? "隨機掉落" : "新品掉落旗標", originalDrop ?? "（未設定）", drop));
             else if (draft.NewKey != null && drop == "true")
                 changes.Add(new("新品掉落旗標", "false（新品預設）", "true"));
             ItemDesign.Apply(update, draft, changes);
-            CheckTeachingChanges(source, update);
+            CheckCommunityEffects(basis, update);
+            CheckTeachingChanges(basis, update);
             if (draft.Skills is not null)
                 ItemSkillDesign.Apply(update, draft.Skills, changes, document.Root!, OptionalTable);
             // 例如交換內容與附加欄位均相同的兩列，實際定義不會改變。
@@ -478,12 +510,14 @@ internal sealed partial class WorkshopTable
                 throw new InvalidDataException($"{field.Label}請輸入 0 或 1。");
             case "integer" when !Integer(value):
                 throw new InvalidDataException($"{field.Label}請輸入整數。");
+            case "optional-integer" when value.Length != 0 && !Integer(value):
+                throw new InvalidDataException($"{field.Label}請留空或輸入整數。");
             case "decimal" when !IsDecimal(value):
                 throw new InvalidDataException($"{field.Label}請以半形數字及小數點輸入。");
             case "pair" when value.Split(',') is not { Length: 2 } pair || !pair.All(Integer):
                 throw new InvalidDataException($"{field.Label}請輸入兩個以半形逗號分隔的整數。");
-            case "type" when !rows.Values.SelectMany(values => values).Any(row => (string?)row.Attribute("type") == value):
-                throw new InvalidDataException("類別代碼須出現在來源道具表。");
+            case "type" when !ItemTypes().Contains(value, StringComparer.Ordinal):
+                throw new InvalidDataException("類別代碼請使用 0 至 14，或來源道具表已有的代碼。");
             case "drop" when value is not ("true" or "false"):
                 throw new InvalidDataException("隨機掉落請填 true 或 false。");
             case "pic" when resources.Value?.Root is null:
@@ -509,10 +543,12 @@ internal sealed partial class WorkshopTable
 
     private string RootHint(string attr) => attr switch
     {
-        "type" => "本機已有代碼： " + string.Join("、", rows.Values.SelectMany(values => values)
-            .Select(row => (string?)row.Attribute("type")).OfType<string>().Distinct().Order(StringComparer.Ordinal)),
+        "type" => "支援 0 至 14。選單會標示來源表未見的類別代碼。",
         "hitself" => "沿用原表代碼 0 或 1",
+        "buff" when Definition == WorkshopDefinition.Items => "留空可省略。道具欄位格式及作用須在遊戲內確認。",
         "buff" => "名稱.強度.回合.機率，多項用 # 分隔",
+        "box" or "round" => "留空可省略，輸入時須為整數。作用須在遊戲內確認。",
+        "parameters" or "CanzhangSkill" => "留空可省略。請填寫遊戲所需的原文參數。",
         "price" => "遊戲道具表的基礎價格",
         "drop" => "true 允許隨機掉落，false 關閉。新品預設關閉。",
         "talent" => "多個天賦以 # 分隔",

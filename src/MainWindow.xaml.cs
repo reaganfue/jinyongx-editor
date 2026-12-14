@@ -14,7 +14,16 @@ namespace JinYongX;
 public partial class MainWindow : Window
 {
     private sealed record Slot(string Path, string Title, string? Error);
-    private static readonly string[] Pages = ["角色養成", "武學與天賦", "背包與圖鑑", "換裝與詞綴", "時間與江湖", "比較進度", "變更與復原", "好感與道德", "主角突破", "批次修改", "遊戲測試包"];
+    private static readonly string[] Pages = ["角色養成", "武學與天賦", "背包與圖鑑", "換裝與詞綴", "時間與江湖", "比較進度", "變更與復原", "好感與道德", "主角突破", "批次修改", "遊戲測試包", "隊友養成", "即時戰鬥"];
+    private LiveBattlePage? livePage;
+    private string? liveRoot;
+
+    private void ReleaseLivePage()
+    {
+        livePage?.Dispose();
+        livePage = null;
+        liveRoot = null;
+    }
     internal static readonly string DesktopGame = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "金庸群俠傳X 紳士版");
     private bool switching = true;
@@ -36,6 +45,8 @@ public partial class MainWindow : Window
     public MainWindow(string? path = null)
     {
         InitializeComponent();
+        Closed += (_, _) => ReleaseLivePage();
+        ConfirmCombat = text => Confirm("主角戰鬥設定", text);
         baseTitle = Title;
         switching = false;
         ShowPage(0);
@@ -257,13 +268,22 @@ public partial class MainWindow : Window
         VersionLabel.Text = store == null ? "等待選槽" : lab != null ? "隔離副本　／　V19"
             : store.WriteBlock == null ? "SSWS　／　V19" : "獨立副本模式";
         string sect = draft?.Root.ValueOf("menpai") is { Length: > 0 } name ? GameXml.Traditional(name) : "未記錄";
-        Summary.Text = draft == null || actor < 0 ? "" : $"等級 {Person.Attr("level")}　｜　門派 {sect}　｜　銀兩 {Save.ValueOf("money")}";
+        Summary.Text = draft == null || actor < 0 ? "" : $"等級 {Person.Attr("level")}　｜　門派 {sect}　｜　銀兩 {Save.ValueOf("money")}　｜　金元寶 {YuanbaoBalance}";
+        Summary.ToolTip = Summary.Text;
+        if (livePage != null && !string.Equals(liveRoot, heroFolder, StringComparison.OrdinalIgnoreCase))
+            ReleaseLivePage();
+        if (page == 12)
+        {
+            liveRoot = heroFolder;
+            Run(() => Body.Children.Add(livePage ??= new LiveBattlePage(liveRoot)));
+            return;
+        }
         if (page == 8)
         {
             ShowHeroLimit();
             return;
         }
-        if (draft != null && actor < 0 && page != 7)
+        if (draft != null && actor < 0 && page is not (7 or 11))
         {
             Card("請重新選擇隊員", Hint("原角色已離隊或識別碼不唯一。請依目前的隊伍順序與角色名稱核對。"));
             return;
@@ -295,6 +315,7 @@ public partial class MainWindow : Window
                 case 7: ShowRelations(); break;
                 case 9: ShowBatch(); break;
                 case 10: ShowSandbox(); break;
+                case 11: ShowCompanions(); break;
             }
         });
     }
@@ -328,10 +349,10 @@ public partial class MainWindow : Window
         bool hasScripts = draft != null && actor >= 0 && Directory.Exists(Books.Scripts);
         const string scriptsRequired = "請選擇隊員，並開啟含 Scripts 資料表的 SSWS 進度。";
         WorkshopButton.IsEnabled = hasScripts;
-        WorkshopButton.ToolTip = hasScripts ? "編輯道具與武學定義，並套用至隔離副本。" : scriptsRequired;
+        WorkshopButton.ToolTip = hasScripts ? "直接編輯道具、圖示與武學，或另建隔離副本。" : scriptsRequired;
 
-        AddGroup("隊伍與物品", 0, 1, 2, 3);
-        AddGroup("江湖與突破", 4, 7, 8);
+        AddGroup("隊伍與物品", 0, 11, 1, 2, 3);
+        AddGroup("江湖與突破", 12, 4, 7, 8);
         var adventure = AddEntry("奧義與劇情條件", OpenAdventure);
         adventure.IsEnabled = hasScripts;
         ToolTipService.SetShowOnDisabled(adventure, true);
@@ -341,7 +362,7 @@ public partial class MainWindow : Window
         var shared = AddEntry("共用進度", OpenShared);
         shared.IsEnabled = store is { WriteBlock: null };
         ToolTipService.SetShowOnDisabled(shared, true);
-        shared.ToolTip = "開啟 SSWS V19 進度後，可調整元寶及各槽共用的武學解鎖。";
+        shared.ToolTip = "開啟 SSWS V19 進度後，可調整金元寶及各槽共用的武學解鎖。";
         if (lab != null)
             AddEntry("返回來源進度", () =>
             {
@@ -369,17 +390,27 @@ public partial class MainWindow : Window
         Status("已重新讀取共用進度及目前槽位。" + (lab == null ? "請重啟遊戲並核對各槽。" : "只影響隔離副本。"));
     }
 
+    internal Workshop CreateWorkshop()
+    {
+        var session = store ?? throw new InvalidOperationException("請先選擇進度。");
+        var window = new Workshop(Books.Scripts, draft!.Encode(), actor, Path.GetFileName(session.Source),
+            session.WriteBlock == null && !draft.Dirty);
+        window.BindDirect(session, Books, GameFolder(session.Source), lab != null, draft.Dirty);
+        return window;
+    }
+
     private void OpenWorkshop()
     {
-        var window = new Workshop(Books.Scripts, draft!.Encode(), actor, Path.GetFileName(store!.Source),
-            store.WriteBlock == null && !draft.Dirty) { Owner = this };
+        var window = CreateWorkshop();
+        window.Owner = this;
         window.ShowDialog();
-        if (window.Result is { } result) OpenLab(result);
-        else if (window.ArtworkChanged && !draft.Dirty)
+        if (window.DirectResult is { } saved) OpenDirect(saved);
+        else if (window.Result is { } result) OpenLab(result);
+        else if (window.ArtworkChanged && !draft!.Dirty)
         {
-            var path = store.Source;
+            var path = store!.Source;
             Open(DirectoryMode ? WorkingFolder : path, path, true);
-            Status("已重載隔離副本的圖示資源表。");
+            Status("已重載目前模組的圖示資源表。");
         }
     }
 

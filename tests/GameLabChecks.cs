@@ -108,7 +108,30 @@ internal static class GameLabChecks
                         "沙箱組件設定應只影響新輸出的遊戲");
                     Reject(() => SandboxPackage.WriteConfig(game), "覆蓋既有沙箱設定");
                 }
-                Console.WriteLine("沙箱設定、唯讀掛載、原版與主角 900 輸出檢查通過。");
+                var sourceEngine = new HeroLimitStore(host);
+                var combat = new HeroCombat(2500, 600000);
+                sourceEngine.SetCombat(sourceEngine.State, combat);
+                string fromHost = GameLab.Export(lab, host, output);
+                Check(new HeroLimitStore(fromHost).State == new HeroAssemblyState(false, HeroCombat.Default)
+                    && sourceEngine.State.Combat == combat, "安裝的戰鬥設定不應混入隔離測試包");
+                sourceEngine.SetCombat(sourceEngine.State, HeroCombat.Default);
+                sourceEngine.SetLive(sourceEngine.State, true);
+                var clean = new HeroLimitStore(GameLab.Export(lab, host, output));
+                Check(!clean.State.Live && sourceEngine.State.Live, "原安裝的即時模組不應混入隔離測試包");
+                var labEngine = new HeroLimitStore(lab.Root);
+                Directory.CreateDirectory(Path.GetDirectoryName(labEngine.Source)!);
+                File.Copy(engine, labEngine.Source);
+                labEngine.SetCombat(labEngine.State, combat);
+                var fromLab = new HeroLimitStore(GameLab.Export(lab, host, output));
+                Check(fromLab.State == new HeroAssemblyState(false, combat), "應保留隔離副本自己的戰鬥設定");
+                fromLab.SetCombat(fromLab.State, HeroCombat.Default);
+                SameFile(fromLab.Source, engine);
+                labEngine.SetLive(labEngine.State, true);
+                var live = new HeroLimitStore(GameLab.Export(lab, host, output));
+                Check(live.State == new HeroAssemblyState(false, combat, true), "保留隔離副本自己的即時模組與攻防");
+                live.SetLive(live.State, false);
+                Check(live.State == new HeroAssemblyState(false, combat), "輸出副本能單獨移除即時模組");
+                Console.WriteLine("沙箱設定、唯讀掛載、原版、戰鬥設定隔離與主角 900 輸出檢查通過。");
             }
             string linked = Path.Combine(root, "Linked");
             bool canLink;

@@ -203,6 +203,106 @@ internal static class SharedChecks
         }
     }
 
+    internal static void TestCurrency(string source, string? screenshots)
+    {
+        var temp = Directory.CreateTempSubdirectory("JinYongX-Currency-");
+        try
+        {
+            string copy = Path.Combine(temp.FullName, "gamedata", "modcache", "SSWS");
+            string saves = Directory.CreateDirectory(Path.Combine(copy, "saves")).FullName;
+            string scripts = Directory.CreateDirectory(Path.Combine(copy, "Scripts")).FullName;
+            foreach (string file in Directory.GetFiles(Path.Combine(source, "Scripts"), "*.xml"))
+                File.Copy(file, Path.Combine(scripts, Path.GetFileName(file)));
+            foreach (string slot in MainWindow.FindSlots(source))
+                File.Copy(slot, Path.Combine(saves, Path.GetFileName(slot)));
+            File.Copy(source + ".xml", copy + ".xml");
+            var slots = Directory.GetFiles(saves).ToDictionary(p => p, File.ReadAllBytes);
+            string path = Path.Combine(copy, "moddata.xml");
+            File.Copy(Path.Combine(source, "moddata.xml"), path);
+            byte[] original = File.ReadAllBytes(path);
+            var main = new MainWindow(temp.FullName);
+            new WindowInteropHelper(main).EnsureHandle();
+            T Find<T>(string name) where T : DependencyObject =>
+                ChildControls<T>(main).Single(c => AutomationProperties.GetName(c) == name);
+            void Press(string label) => ChildControls<Button>(main).Single(b => Equals(b.Content, label))
+                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var amount = Find<TextBox>("金元寶目標值");
+            string current = main.FileLabel.Text;
+            Check(amount.Text == "0" && main.Summary.Text.Contains("金元寶 0"), "樣本金元寶未顯示 0");
+            var mode = Find<ComboBox>("金元寶調整方式");
+            var apply = ChildControls<Button>(main).Single(b => Equals(b.Content, "調整金元寶"));
+            Check(!apply.IsEnabled, "金元寶未變不應可寫回");
+            amount.Text = "25";
+            mode.SelectedIndex = 2;
+            Check(!apply.IsEnabled && ChildControls<TextBlock>(main).Any(t => t.Text.Contains("整數")), "金元寶不足時應拒絕扣除");
+            mode.SelectedIndex = 1;
+            Check(apply.IsEnabled, "合法金元寶增量應可確認");
+            Program.Render(main, screenshots, "CurrencyTop");
+            main.Scroller.ScrollToBottom();
+            Program.Render(main, screenshots, "Currency");
+            void Respond(bool accept)
+            {
+                var response = main.Dispatcher.InvokeAsync(() =>
+                {
+                    Window dialog = main.OwnedWindows.Cast<Window>().Single();
+                    try
+                    {
+                        dialog.Opacity = 0;
+                        string text = ChildControls<TextBox>(dialog).Single().Text;
+                        Check(text.Contains("金元寶") && text.Contains("0 → 25") && text.Contains(path)
+                            && slots.Keys.All(p => text.Contains(Path.GetFileName(p))), "確認未顯示金元寶差異、檔案與槽位");
+                        Same(path, original);
+                        ChildControls<Button>(dialog).Single(b => Equals(b.Content, accept ? "確認寫回共用進度" : "返回"))
+                            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+                    finally { if (dialog.IsVisible) dialog.Close(); }
+                }, DispatcherPriority.Send);
+                Press("調整金元寶");
+                Check(response.Task.IsCompleted, $"未顯示確認視窗 {main.Notice.Text}");
+                response.Task.GetAwaiter().GetResult();
+            }
+            Respond(false);
+            Same(path, original);
+            Check(amount.Text == "25" && !Directory.Exists(Path.Combine(copy, "SharedBackups")), "取消應保留輸入且不建立備份");
+            var external = GameXml.Load(path);
+            external.Elements("kv").Single(e => e.Attr("k") == "yuanbao").SetAttributeValue("v", 9);
+            external.Save(path);
+            byte[] outside = File.ReadAllBytes(path);
+            Press("調整金元寶");
+            Same(path, outside);
+            Check(main.Notice.Text.Contains("金元寶已變動") && amount.Text == "25",
+                $"外部更新後應保留輸入並拒絕舊餘額 {main.Notice.Text}");
+            File.WriteAllBytes(path, original);
+            Respond(true);
+            Check(main.Summary.Text.Contains("金元寶 25") && Find<TextBox>("金元寶目標值").Text == "25" &&
+                main.FileLabel.Text == current && !main.Write.IsEnabled, "金元寶寫回後未重讀餘額或切換槽位");
+            using var stream = new MemoryStream(original);
+            var expected = GameXml.Read(stream).Root!;
+            expected.Elements("kv").Single(e => e.Attr("k") == "yuanbao").SetAttributeValue("v", 25);
+            Check(XNode.DeepEquals(expected, GameXml.Load(path)), "金元寶以外的共用資料改變");
+            var saved = new SharedProgress(copy);
+            Find<TextBox>("銀兩目標值").Text = "125";
+            Press("調整銀兩");
+            Find<TextBox>("金元寶目標值").Text = "50";
+            Check(main.Write.IsEnabled && !ChildControls<Button>(main).Single(b => Equals(b.Content, "調整金元寶")).IsEnabled,
+                "不可覆蓋未處理的本槽草稿");
+            Press("07　變更與復原");
+            Press("撤銷選取");
+            string backup = Directory.GetFiles(saved.BackupFolder, "*.xml").Single();
+            Same(backup, original);
+            saved.Restore(saved.PreviewRestore(backup));
+            Same(path, original);
+            foreach (var (file, bytes) in slots) Same(file, bytes);
+            main.Close();
+            external.Add(new XElement("kv", new XAttribute("k", "yuanbao"), new XAttribute("v", 7)));
+            Check(SharedProgress.Yuanbao(external) == null, "重複金元寶鍵不可取第一筆");
+            external.Elements("kv").Where(e => e.Attr("k") == "yuanbao").Remove();
+            Check(SharedProgress.Yuanbao(external) == null, "缺少金元寶鍵不可推定為零");
+            Console.WriteLine($"金元寶預覽、取消、確認寫入、重讀與復原通過，{slots.Count} 槽銀兩及進度不變");
+        }
+        finally { temp.Delete(true); }
+    }
+
     private static void TestWindow(string module, bool isolated)
     {
         var window = new SharedWindow(module);
@@ -223,6 +323,8 @@ internal static class SharedChecks
         bool Shows(string text) => ChildControls<TextBlock>(window).Any(t => t.Text.Contains(text));
         Check(Shows("只影響隔離副本") == isolated && Shows("請先關閉遊戲") != isolated,
             "共用視窗必須區分原始進度與隔離副本。");
+        Find<TextBox>("搜尋共用項目").Text = "金元寶";
+        Check(amount.Text == "0" && Shows("金元寶"), "共用進度應可用金元寶搜尋");
         amount.Text = "25";
         Click("加入共用草稿");
         Check(!window.Changed && changes.Items.Count == 1, "加入共用草稿不可直接寫檔。");

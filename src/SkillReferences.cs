@@ -124,7 +124,12 @@ internal sealed partial class ModLab
 
         void CheckUse(XElement root, string source)
         {
-            if (SkillReferences.Read(root).Any(r => r.Name == changed) || SkillReferences.StoryUses(root, changed))
+            // 社群擴充欄位未必標明武學類別，撤回時用完整名稱核對參數。
+            bool community = root.Descendants("item").Any(item =>
+                item.Attr("CanzhangSkill").Split([',', '#', '|'], StringSplitOptions.TrimEntries).Contains(changed) ||
+                item.Elements("trigger").Any(t => t.Attr("name") is "NLS" or "NLS2" or "powerup_special" &&
+                    t.Attr("argvs").Split([',', '#', '|'], StringSplitOptions.TrimEntries).Contains(changed)));
+            if (community || SkillReferences.Read(root).Any(r => r.Name == changed) || SkillReferences.StoryUses(root, changed))
                 throw new IOException($"「{changed}」仍由 {source} 引用，請先解除引用。");
         }
         foreach (string slot in slots)

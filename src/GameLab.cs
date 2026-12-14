@@ -133,17 +133,26 @@ internal static class GameLab
         string installedDll = Path.Combine(installRoot, managedAssembly);
         string labDll = Path.Combine(lab.Root, managedAssembly);
         string installedHash = Fingerprint(installedDll);
-        string baseDll = installedHash == HeroLimitPatch.PatchedHash ? installedDll + BackupSuffix : installedDll;
+        static bool HasBattleModule(string root)
+        {
+            var state = new HeroLimitStore(root).State;
+            return state.Live || state.Combat != HeroCombat.Default;
+        }
+        bool hasCombat = installedHash is not (HeroLimitPatch.OriginalHash or HeroLimitPatch.PatchedHash)
+            && Exists(installedDll + BackupSuffix) && HasBattleModule(installRoot);
+        string baseDll = installedHash == HeroLimitPatch.PatchedHash || hasCombat ? installedDll + BackupSuffix : installedDll;
         if (baseDll != installedDll && Fingerprint(baseDll) != HeroLimitPatch.OriginalHash)
             throw new InvalidDataException("遊戲安裝的主角 900 組件缺少可核對的原版備份。");
         if (Exists(labDll))
         {
             string labHash = Fingerprint(labDll);
-            if (labHash is not (HeroLimitPatch.OriginalHash or HeroLimitPatch.PatchedHash) ||
+            bool labCombat = labHash is not (HeroLimitPatch.OriginalHash or HeroLimitPatch.PatchedHash)
+                && Exists(labDll + BackupSuffix) && HasBattleModule(lab.Root);
+            if ((!labCombat && labHash is not (HeroLimitPatch.OriginalHash or HeroLimitPatch.PatchedHash)) ||
                 Fingerprint(baseDll) != HeroLimitPatch.OriginalHash)
                 throw new InvalidDataException("隔離副本的遊戲組件無法核對為 SSWS V19 原版或支援的主角 900 版本。");
             Add(managedAssembly, labDll);
-            if (labHash == HeroLimitPatch.PatchedHash)
+            if (labHash == HeroLimitPatch.PatchedHash || labCombat)
             {
                 string backup = Exists(labDll + BackupSuffix) ? labDll + BackupSuffix : baseDll;
                 if (Fingerprint(backup) != HeroLimitPatch.OriginalHash)

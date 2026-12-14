@@ -10,9 +10,12 @@ namespace JinYongX;
 
 internal sealed class WorkshopNameConverter : IValueConverter
 {
+    internal Dictionary<string, string> QuantityHints { get; } = new();
+
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
     {
         if (value is not string key) return "";
+        if (Equals(parameter, "Quantity")) return QuantityHints.GetValueOrDefault(key, "");
         if (!Equals(parameter, "Effect")) return GameXml.Traditional(key);
         string name = Workshop.EffectTitle(key);
         return name == key ? key : $"{name}    {key}";
@@ -25,6 +28,7 @@ internal sealed partial class Workshop
     private sealed record Entry(string Key, string Category, string Search, bool Quantity);
     private List<Entry> entries = [];
     private Dictionary<string, string[]> suggested = [];
+    private StackPanel? communityTemplateControls;
     private CheckBox? drop;
     private TextBox? picture;
     private string priorDrop = "false";
@@ -50,9 +54,17 @@ internal sealed partial class Workshop
     {
         var rows = table?.Entries.ToArray() ?? [];
         bool item = table?.Definition == WorkshopDefinition.Items;
+        var hints = ((WorkshopNameConverter)Resources["DisplayName"]).QuantityHints;
+        hints.Clear();
         entries = rows.Select(row =>
         {
             string name = row.Attr("name");
+            if (item && row.Elements().Any(Quantity))
+            {
+                var limits = ItemDesign.Read(row).Where(e => e.Kind == "require" && e.Name is "item" or "!item");
+                hints[name] = string.Join("\n", limits.Select(e => EffectSummary(e, name)
+                    .Replace($"條件 · 「{GameXml.Traditional(name)}」", "")));
+            }
             var term = string.Join(" ", name, row.Attr("desc"), row.Attr("talent"), row.Attr("info"));
             return new Entry(name, item ? Catalog.Category(row) : "", term + " " + GameXml.Traditional(term),
                 row.Elements().Any(Quantity));
@@ -77,6 +89,8 @@ internal sealed partial class Workshop
             search.Clear();
             limitOnly.IsChecked = false;
             fromType.Visibility = categoryFilter.Visibility = limitOnly.Visibility = item ? Visibility.Visible : Visibility.Collapsed;
+            if (communityTemplateControls != null)
+                communityTemplateControls.Visibility = item ? Visibility.Visible : Visibility.Collapsed;
             categoryFilter.ItemsSource = new[] { "全部類別" }.Concat(entries.Select(e => e.Category).Distinct().Order()).ToArray();
             categoryFilter.SelectedIndex = 0;
         });
@@ -108,6 +122,54 @@ internal sealed partial class Workshop
         message.Text = $"已帶入「{GameXml.Traditional(basis.Key)}」的欄位、圖示及效果。請命名並核對保留的條件。";
     }
 
+    private void AddCommunityTemplates(StackPanel panel)
+    {
+        var controls = new StackPanel
+        {
+            Visibility = table?.Definition == WorkshopDefinition.Items ? Visibility.Visible : Visibility.Collapsed
+        };
+        communityTemplateControls = controls;
+        panel.Children.Add(controls);
+        controls.Children.Add(Caption("從社群範本建立新品", true));
+        var actions = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
+        var choices = Named(new ComboBox
+        {
+            ItemsSource = WorkshopTable.CommunityTemplates, DisplayMemberPath = nameof(CommunityItemTemplate.Title),
+            SelectedIndex = 0, MinWidth = 130
+        }, "社群物品範本");
+        var description = Caption(WorkshopTable.CommunityTemplates[0].Hint);
+        choices.SelectionChanged += (_, _) =>
+            description.Text = (choices.SelectedItem as CommunityItemTemplate)?.Hint ?? "";
+        var create = MakeButton("帶入新品草稿");
+        create.Click += (_, _) => Perform(() =>
+        {
+            if (table?.Definition != WorkshopDefinition.Items || choices.SelectedItem is not CommunityItemTemplate template)
+                return;
+            if (!AllowDiscard()) return;
+            var design = table.CreateTemplate(template);
+            table.Preview(design);
+            UpdateControls(() =>
+            {
+                search.Clear();
+                categoryFilter.SelectedIndex = 0;
+                limitOnly.IsChecked = false;
+            });
+            SetSubject(design.Key);
+            var baseline = cleanDraft;
+            SetSubject(design.Key, design);
+            cleanDraft = baseline;
+            RefreshResults();
+            results.ScrollIntoView(design.Key);
+            newKey.Focus();
+            newKey.SelectAll();
+            message.Text = $"已帶入「{template.Title}」新品草稿。{template.Hint}";
+        });
+        actions.Children.Add(choices);
+        actions.Children.Add(create);
+        controls.Children.Add(actions);
+        controls.Children.Add(description);
+    }
+
     private string[] FilteredKeys()
     {
         string term = GameXml.Traditional(search.Text.Trim());
@@ -136,16 +198,32 @@ internal sealed partial class Workshop
             return;
         }
         var categories = entries.FirstOrDefault(e => e.Key == key)?.Category;
-        string family = string.IsNullOrEmpty(categories) ? table.Definition.Title : categories;
-        subject.Text = $"{GameXml.Traditional(key)}　·　{family}";
+        bool newFromBlank = design?.FromBlank == true;
+        string family = newFromBlank ? ItemTypeTitle(fieldRows.First(row => row.Id == "type").Value) :
+            string.IsNullOrEmpty(categories) ? table.Definition.Title : categories;
+        subject.Text = newFromBlank ? $"新品草稿　·　{family}" : $"{GameXml.Traditional(key)}　·　{family}";
         glyph.Text = family[..1];
+        if (table.Definition == WorkshopDefinition.Items)
+        {
+            form.Children.Add(Caption("道具數值", true));
+            form.Children.Add(itemNumbers);
+        }
         form.Children.Add(Caption("基本資料", true));
         var pair = new UniformGrid { Columns = 2 };
         form.Children.Add(pair);
         bool childSection = false;
+        bool advancedSection = false;
         foreach (var row in fieldRows)
         {
             bool full = row.Id is "desc" or "info";
+            if (!advancedSection && table.Definition == WorkshopDefinition.Items && row.Id == "buff")
+            {
+                advancedSection = true;
+                form.Children.Add(Caption("進階道具欄位", true));
+                form.Children.Add(Caption("留空可省略。使用前請核對參數格式與遊戲效果。"));
+                pair = new UniformGrid { Columns = 2 };
+                form.Children.Add(pair);
+            }
             if (!childSection && row.Id.Contains('/'))
             {
                 childSection = true;
@@ -181,13 +259,19 @@ internal sealed partial class Workshop
             }
             else if (row.Rule == "type")
             {
-                var options = table.Entries.GroupBy(e => e.Attr("type")).Where(g => g.Key != "")
-                    .Select(group => new { Code = group.Key, Title = $"{Catalog.Category(group.First())}　·　{group.Key}" }).ToArray();
+                var observed = table.ObservedItemTypes();
+                var options = table.ItemTypes().Select(code => new
+                {
+                    Code = code,
+                    Title = $"{ItemTypeTitle(code)}　·　{code}{(observed.Contains(code) ? "" : "（來源表未見）")}"
+                }).ToArray();
                 var combo = Named(new ComboBox { ItemsSource = options, SelectedValuePath = "Code", DisplayMemberPath = "Title",
                     SelectedValue = row.Value }, row.Label);
                 combo.SelectionChanged += (_, _) =>
                 {
-                    if (combo.SelectedValue is string code) Value(code);
+                    if (combo.SelectedValue is not string code) return;
+                    Value(code);
+                    if (newFromBlank) subject.Text = $"新品草稿　·　{ItemTypeTitle(code)}";
                 };
                 block.Children.Add(combo);
             }
@@ -219,6 +303,12 @@ internal sealed partial class Workshop
         }
         form.Children.Add(Caption("改動的欄位會標出原值。按「檢查差異」核對所有變更，儲存設計稿可稍後繼續。"));
     }
+
+    private static string ItemTypeTitle(string code) => code switch
+    {
+        "11" => "場景／禮包", "12" => "心得／秘籍", "13" => "武學秘籍（NLS2）", "14" => "暗器",
+        _ => Catalog.Category(new XElement("item", new XAttribute("type", code)))
+    };
 
     private static string Short(string value) => value.Length switch
     {

@@ -30,8 +30,8 @@ internal sealed class SharedWindow : Window
     private readonly Button restore;
     private readonly Button undo;
     private readonly Button clear;
-    private string Impact => (isolated ? "只影響隔離副本　" : "") + $"SSWS V19　全部周目與槽位（{progress.SlotNames}）";
-    private string Timing => isolated
+    private static string Impact(SharedProgress progress, bool isolated) => (isolated ? "只影響隔離副本　" : "") + $"SSWS V19　全部周目與槽位（{progress.SlotNames}）";
+    private static string Timing(bool isolated) => isolated
         ? "寫回後會重讀副本，正式進度維持原狀。檔案核對無需啟動遊戲，遊戲內效果尚待驗證。"
         : "請先關閉遊戲，避免舊資料覆寫。完成後重新啟動，讀取不同槽位核對。遊戲內效果尚待驗證。";
 
@@ -40,7 +40,7 @@ internal sealed class SharedWindow : Window
         this.module = module;
         isolated = ModLab.FromScripts(Path.Combine(module, "Scripts")) != null;
         progress = new SharedProgress(module);
-        Title = "共用進度　｜　元寶與武學解鎖" + (isolated ? "　｜　隔離副本" : "");
+        Title = "共用進度　｜　金元寶與武學解鎖" + (isolated ? "　｜　隔離副本" : "");
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Width = 990;
         Height = 685;
@@ -85,7 +85,7 @@ internal sealed class SharedWindow : Window
         FontWeight = size > 15 ? FontWeights.SemiBold : FontWeights.Normal, Margin = new Thickness(0, 3, 0, 6)
     };
 
-    private Button ActionButton(string text, Action action, bool primary = false)
+    private static Button MakeButton(string text, bool primary)
     {
         var button = new Button
         {
@@ -95,6 +95,12 @@ internal sealed class SharedWindow : Window
         };
         if (primary) button.IsEnabledChanged += (_, _) => button.Foreground =
             button.IsEnabled ? Brushes.White : Ink("#61736D");
+        return button;
+    }
+
+    private Button ActionButton(string text, Action action, bool primary = false)
+    {
+        var button = MakeButton(text, primary);
         button.Click += (_, _) =>
         {
             try { action(); }
@@ -117,8 +123,8 @@ internal sealed class SharedWindow : Window
         var body = new DockPanel { Margin = new Thickness(22, 15, 22, 15) };
         var path = Label(progress.Source, 13);
         path.Foreground = Ink("#536D65");
-        var header = Label("共用進度　｜　元寶與武學解鎖", 22);
-        var warning = Label(Timing, 14);
+        var header = Label("共用進度　｜　金元寶與武學解鎖", 22);
+        var warning = Label(Timing(isolated), 14);
         warning.Foreground = Ink("#965813");
         DockAt(body, Dock.Top, header, path,
             new ScrollViewer { Content = scope, MaxHeight = 60, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }, warning);
@@ -132,7 +138,7 @@ internal sealed class SharedWindow : Window
             { Content = status, Height = 62, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
 
         var left = new DockPanel { Width = 302, Margin = new Thickness(0, 10, 18, 10) };
-        DockAt(left, Dock.Top, Label("搜尋元寶或內外功", 16), search, Label("項目　／　原有元寶或解鎖等級", 13));
+        DockAt(left, Dock.Top, Label("搜尋金元寶或內外功", 16), search, Label("項目　／　原有金元寶或解鎖等級", 13));
         left.Children.Add(fields);
         DockAt(body, Dock.Left, left);
         var editor = new DockPanel { Margin = new Thickness(16, 10, 16, 10) };
@@ -181,7 +187,7 @@ internal sealed class SharedWindow : Window
         int value = progress.Current(item);
         selected.Text = $"{item.Title}　{item.Value} → {value}";
         explanation.Text = item.Skill == null
-            ? "元寶由全部槽位共用。請輸入非負整數。各槽銀兩與購買紀錄不變。"
+            ? "金元寶由全部槽位共用。請輸入非負整數。各槽銀兩與購買紀錄不變。"
             : $"原文「{item.Skill}」　共用紀錄 {item.Record?.ToString() ?? "無"}，基礎解鎖至少 10 級。" +
                 "不改個人等級、殘章或事件。實際上限另受遊戲設定影響。";
         amount.Text = mode.SelectedIndex == 0 ? value.ToString() : "";
@@ -209,7 +215,7 @@ internal sealed class SharedWindow : Window
 
     private void Refresh()
     {
-        scope.Text = $"{Impact}。只寫入共用檔，各槽內容不變。 " + string.Join(" ", progress.Issues);
+        scope.Text = $"{Impact(progress, isolated)}。只寫入共用檔，各槽內容不變。 " + string.Join(" ", progress.Issues);
         Filter();
         RefreshChanges();
     }
@@ -224,25 +230,29 @@ internal sealed class SharedWindow : Window
     private bool AllowDiscard() => !progress.Dirty || MessageBox.Show(this, "捨棄尚未寫回的共用草稿？",
         "共用進度", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
 
-    private bool Confirm(string verb, SharedProgress.Edit[] edits, string? backup = null)
+    internal static bool Confirm(Window owner, SharedProgress progress, bool isolated, string verb,
+        SharedProgress.Edit[] edits, string? backup = null)
     {
-        var dialog = new Window { Title = verb, Owner = this, Width = 720, Height = 490, MinWidth = 520, MinHeight = 350,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner, FontFamily = FontFamily, FontSize = FontSize,
-            Background = Background, Foreground = Foreground };
+        var dialog = new Window { Title = verb, Owner = owner, Width = 720, Height = 490, MinWidth = 520, MinHeight = 350,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, FontFamily = owner.FontFamily, FontSize = owner.FontSize,
+            Background = owner.Background, Foreground = owner.Foreground };
         var panel = new DockPanel { Margin = new Thickness(18) };
-        var cancel = ActionButton("返回", () => dialog.DialogResult = false);
+        var cancel = MakeButton("返回", false);
+        cancel.Click += (_, _) => dialog.DialogResult = false;
         cancel.IsCancel = true;
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
             Margin = new Thickness(0, 12, 0, 0) };
         buttons.Children.Add(cancel);
-        buttons.Children.Add(ActionButton("確認" + verb, () => dialog.DialogResult = true, true));
+        var accept = MakeButton("確認" + verb, true);
+        accept.Click += (_, _) => dialog.DialogResult = true;
+        buttons.Children.Add(accept);
         DockAt(panel, Dock.Bottom, buttons);
-        DockAt(panel, Dock.Top, Label($"確認{verb}　共 {edits.Length} 項", 20), Label(Timing, 14));
+        DockAt(panel, Dock.Top, Label($"確認{verb}　共 {edits.Length} 項", 20), Label(Timing(isolated), 14));
         panel.Children.Add(new TextBox
         {
             IsReadOnly = true, TextWrapping = TextWrapping.Wrap, Padding = new Thickness(10),
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Text = $"{Impact}\n只替換 {progress.Source}\n" + (backup == null ? "" : $"還原來源 {backup}\n") +
+            Text = $"{Impact(progress, isolated)}\n只替換 {progress.Source}\n" + (backup == null ? "" : $"還原來源 {backup}\n") +
                 $"原檔備份至 {progress.BackupFolder}。如有新進度，工具會停止還原。\n\n" +
                 string.Join("\n", edits.Select(e => e.ToString()))
         });
@@ -252,7 +262,7 @@ internal sealed class SharedWindow : Window
 
     private void Write()
     {
-        if (progress.Dirty && Confirm("寫回共用進度", progress.Changes)) CommitDraft();
+        if (progress.Dirty && Confirm(this, progress, isolated, "寫回共用進度", progress.Changes)) CommitDraft();
     }
 
     internal string? CommitDraft()
@@ -270,7 +280,7 @@ internal sealed class SharedWindow : Window
             InitialDirectory = progress.BackupFolder };
         if (picker.ShowDialog(this) != true) return;
         var plan = progress.PreviewRestore(picker.FileName);
-        if (Confirm("還原共用進度", plan.Changes, plan.Path)) RestoreBackup(plan);
+        if (Confirm(this, progress, isolated, "還原共用進度", plan.Changes, plan.Path)) RestoreBackup(plan);
     }
 
     internal string RestoreBackup(SharedProgress.RestorePlan plan)

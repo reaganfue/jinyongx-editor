@@ -90,20 +90,20 @@ internal static class ItemDesign
                 changes.Add(new(label, Describe(before), Describe(effect)));
             }
             else if (effect.Args != before.Args)
-                changes.Add(new($"{label} · {effect.Name} · 參數", before.Args, effect.Args));
+                changes.Add(new($"{label} · {Workshop.EffectDisplay(effect.Name)} · 參數", before.Args, effect.Args));
             if (effect.Args != before.Args) replacement.SetAttributeValue("argvs", effect.Args);
             if (effect.Level != before.Level)
             {
                 replacement.SetAttributeValue("lv", effect.Level == "" ? null : effect.Level);
                 if (effect.Name == before.Name)
-                    changes.Add(new($"{label} · {effect.Name} · 等級（lv）", before.Level ?? "", effect.Level ?? ""));
+                    changes.Add(new($"{label} · {Workshop.EffectDisplay(effect.Name)} · 等級（lv）", before.Level ?? "", effect.Level ?? ""));
             }
             slots.Dequeue().ReplaceWith(replacement);
             last = replacement;
         }
 
         static string Order(IEnumerable<WorkshopEffect> rows) =>
-            string.Join("、", rows.Select(e => $"第 {e.SourceIndex + 1} 列 {e.Name}"));
+            string.Join("、", rows.Select(e => $"第 {e.SourceIndex + 1} 列 {Workshop.EffectDisplay(e.Name)}"));
         var oldOrder = source.Where(e => used.Contains(e.SourceIndex)).ToArray();
         var newOrder = ordered.Where(e => e.SourceIndex >= 0).ToArray();
         if (!oldOrder.Select(e => e.SourceIndex).SequenceEqual(newOrder.Select(e => e.SourceIndex)))
@@ -115,14 +115,14 @@ internal static class ItemDesign
             ? new XText(text.Value) : null;
 
     private static string Describe(WorkshopEffect effect) =>
-        $"{(effect.Kind == "trigger" ? "效果" : "條件")} {effect.Name}（{effect.Args}）" +
+        $"{(effect.Kind == "trigger" ? "效果" : "條件")} {Workshop.EffectDisplay(effect.Name)}（{effect.Args}）" +
         (string.IsNullOrEmpty(effect.Level) ? "" : $" · 等級 {effect.Level}");
 
     internal static void ValidateLevel(WorkshopEffect effect)
     {
         if (effect.Kind != "trigger") throw new InvalidDataException("只有道具效果可設定等級（lv）。");
         if (effect.Level is { Length: > 0 } && !Integer(effect.Level))
-            throw new InvalidDataException($"「{effect.Name}」的等級（lv）請留空或填整數。");
+            throw new InvalidDataException($"「{Workshop.EffectDisplay(effect.Name)}」的等級（lv）請留空或填整數。");
     }
 
     private static bool Integer(string value) =>
@@ -167,11 +167,11 @@ internal static class ItemDesign
             ("trigger", "AddHp" or "AddMp" or "RecoverHp" or "RecoverMp" or "Balls" or "AddMaxHp" or "AddMaxMp" or
                  "AddMaxBili" or "AddMaxDaofa" or "AddMaxDingli" or "AddMaxFuyuan" or "AddMaxGengu" or "AddMaxJianfa" or
                  "AddMaxQimen" or "AddMaxQuanzhang" or "AddMaxShenfa" or "AddMaxWuxing" or "anti_debuff" or
-                 "critical" or "criticalp" or "att_atk" or "att_def" or "powerup_qimen" or "powerup_xianshu" or "xi") =>
+                 "critical" or "criticalp" or "att_atk" or "att_def" or "powerup_qimen" or "powerup_xianshu" or "powerup_jianfa" or "powerup_quanzhang" or "powerup_daofa" or "xi") =>
                 Integer(effect.Args) ? null : "一個整數",
             ("trigger", "attack" or "defence" or "解毒") =>
                 parts.Length == 2 && parts.All(Integer) ? null : "兩個以半形逗號分隔的整數",
-            ("trigger", "attribute" or "skill" or "internalskill" or "powerup_skill" or "powerup_internalskill") =>
+            ("trigger", "attribute" or "skill" or "internalskill" or "powerup_uniqueskill" or "powerup_skill" or "powerup_internalskill") =>
                 parts.Length == 2 && Name(parts[0]) && Integer(parts[1]) ? null : "名稱,整數",
             ("trigger", "powerup_aoyi") =>
                 parts.Length == 3 && Name(parts[0]) && Integer(parts[1]) && Integer(parts[2]) ? null : "名稱,整數,整數",

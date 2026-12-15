@@ -22,6 +22,7 @@ internal sealed partial class Workshop : Window
     private List<FieldRow> fieldRows = [];
     private WorkshopDraft? cleanDraft;
     private bool fromBlank;
+    private bool newSkillOnly;
     private bool updating;
     private bool scanning;
     private int referenceVersion;
@@ -37,6 +38,8 @@ internal sealed partial class Workshop : Window
         sourcePath.ToolTip = sourcePath.Text;
         modeLabel.Text = ModLab.FromScripts(scriptsDir) == null ? "來源資料　／　僅供取樣" : "隔離副本";
         openDesign.Click += (_, _) => Perform(OpenDesign);
+        SetupSkillCreator();
+        skyFist.Click += (_, _) => Perform(LoadSkyFist);
         manual.Click += (_, _) => Perform(CreateManual);
         fromType.Click += (_, _) => Perform(StartTemplate);
         revertDesign.Click += (_, _) => Perform(() =>
@@ -64,6 +67,7 @@ internal sealed partial class Workshop : Window
         newKey.TextChanged += (_, _) =>
         {
             if (!updating) message.Text = "";
+            if (newSkillOnly) ShowCreationTitle();
             InvalidatePreview();
             InvalidateReferences();
         };
@@ -147,18 +151,18 @@ internal sealed partial class Workshop : Window
         {
             string[] keys = FilteredKeys();
             results.ItemsSource = keys;
-            results.SelectedItem = key;
+            results.SelectedItem = newSkillOnly ? null : key;
             sourceCount.Text = keys.Length == 0 ? "找不到符合的範本，請調整篩選。" : $"{keys.Length} 筆　／　共 {entries.Count} 筆";
-            if (key != null && results.SelectedIndex < 0) sourceCount.Text += "\n仍在編輯原先選取的範本。";
+            if (!newSkillOnly && key != null && results.SelectedIndex < 0) sourceCount.Text += "\n仍在編輯原先選取的範本。";
         });
     }
 
     private void SelectResult()
     {
-        if (updating || results.SelectedItem is not string selection || selection == key) return;
+        if (updating || results.SelectedItem is not string selection || selection == key && !newSkillOnly) return;
         if (!AllowDiscard())
         {
-            UpdateControls(() => results.SelectedItem = key);
+            UpdateControls(() => results.SelectedItem = newSkillOnly ? null : key);
             return;
         }
         message.Text = "";
@@ -174,25 +178,31 @@ internal sealed partial class Workshop : Window
             if (draft?.FromBlank == true)
                 draft = draft with { Effects = draft.Effects ?? [], Skills = draft.Skills ?? [] };
             List<FieldRow> rows = table is not null && selection is not null
-                ? table.Fields(selection, draft?.FromBlank == true).Where(f => table.Definition != WorkshopDefinition.Items || f.Node < 0).Select(field => new FieldRow(field, draft?.Values.GetValueOrDefault(field.Id))).ToList()
+                ? table.Fields(selection, draft?.FromBlank == true, draft?.Creator).Where(f => table.Definition != WorkshopDefinition.Items || f.Node < 0).Select(field => new FieldRow(field, draft?.Values.GetValueOrDefault(field.Id))).ToList()
                 : [];
             string? impact = null;
             string[] users = [];
             string? xml = null;
             if (table is not null && selection is not null)
             {
-                users = table.KnownUsers(selection, out impact);
-                xml = table.SourceXml(selection);
+                if (draft?.NewSkillOnly == true)
+                    impact = "新增的武學與秘籍定義由各槽共用，原有武功及使用者不變。製書只在選定的進度加入一冊，角色需自行研習。";
+                else users = table.KnownUsers(selection, out impact);
+                xml = table.SourceXml(selection, draft?.Creator);
             }
 
             fromBlank = draft?.FromBlank == true;
+            newSkillOnly = draft?.NewSkillOnly == true;
+            creationMoves = draft?.Creator;
+            bookName.Text = draft?.Manual?.Name ?? "";
+            bookLimit.Text = draft?.Manual?.Limit ?? "10";
             key = selection;
             fieldRows = rows;
             message.Text = "";
             subject.Text = key != null ? GameXml.Traditional(key) : "選擇道具或招式";
             subject.ToolTip = key;
             bool item = table?.Definition == WorkshopDefinition.Items;
-            custom.IsEnabled = key is not null && !fromBlank;
+            custom.IsEnabled = key is not null && !fromBlank && !newSkillOnly;
             custom.Content = item ? "複製為新品" : "複製為新武功";
             newKeyLabel.Text = item ? "新品名稱" : "武功名稱";
             AutomationProperties.SetName(newKey, item ? "新品名稱鍵" : "新武功名稱鍵");
@@ -206,11 +216,14 @@ internal sealed partial class Workshop : Window
             showPreview.IsEnabled = save.IsEnabled = export.IsEnabled = revertDesign.IsEnabled = key is not null;
             UpdateMode();
             BuildFields(draft);
+            BuildMoves();
+            BuildRanges();
             LoadBonuses(draft);
             LoadEffects(draft);
             LoadAttachedSkills(draft);
             cleanDraft = key is null ? null : Draft();
             RefreshDirectActions();
+            RefreshBookSummary();
         });
     }
 
@@ -222,14 +235,17 @@ internal sealed partial class Workshop : Window
         return new WorkshopDraft(1, table!.Definition.File, table.SourceSha256, key!,
             copy ? newKey.Text : null, values, fromBlank ? effects.ToList() : EffectChanges(),
             !fromBlank && itemSkills.SequenceEqual(originalSkills) ? null : itemSkills.ToList(),
-            bonuses.Count == 0 ? null : bonuses.ToList(), removed.Count == 0 ? null : removed.Order().ToArray(), fromBlank);
+            bonuses.Count == 0 ? null : bonuses.ToList(), removed.Count == 0 ? null : removed.Order().ToArray(), fromBlank, newSkillOnly, creationMoves,
+            copy && table.Definition.SkillKind != null && (bookName.Text.Length > 0 || bookLimit.Text != "10")
+                ? new ManualOptions(bookName.Text, bookLimit.Text) : null);
     }
 
     internal bool HasEdits()
     {
         if (key is null || cleanDraft is null) return false;
         WorkshopDraft current = Draft();
-        return current.FromBlank != cleanDraft.FromBlank || current.NewKey != cleanDraft.NewKey ||
+        return current.FromBlank != cleanDraft.FromBlank || current.Manual != cleanDraft.Manual ||
+            !(current.Creator ?? []).SequenceEqual(cleanDraft.Creator ?? []) || current.NewKey != cleanDraft.NewKey ||
             !(current.Bonuses ?? []).SequenceEqual(cleanDraft.Bonuses ?? []) ||
             !(current.RemovedTriggers ?? []).SequenceEqual(cleanDraft.RemovedTriggers ?? []) ||
             !(current.Effects ?? originals).SequenceEqual(cleanDraft.Effects ?? originals) ||
@@ -253,6 +269,9 @@ internal sealed partial class Workshop : Window
         newKey.IsEnabled = copy;
         newKey.Visibility = newKeyLabel.Visibility = copy ? Visibility.Visible : Visibility.Collapsed;
         bool skill = key != null && table?.Definition.SkillKind != null;
+        movesTab.Visibility = creationMoves != null && table?.Definition != WorkshopDefinition.Specials ? Visibility.Visible : Visibility.Collapsed;
+        bookTab.Visibility = skill && copy ? Visibility.Visible : Visibility.Collapsed;
+        custom.Visibility = newSkillOnly ? Visibility.Collapsed : Visibility.Visible;
         manual.Visibility = skill && !copy ? Visibility.Visible : Visibility.Collapsed;
         manual.Content = table?.Definition == WorkshopDefinition.Specials ? "製成技能書" : "製成秘籍";
         bonusTab.Visibility = skill && table?.Definition != WorkshopDefinition.Specials ? Visibility.Visible : Visibility.Collapsed;
@@ -439,6 +458,7 @@ internal sealed partial class Workshop : Window
     private void InvalidatePreview()
     {
         if (!updating) RefreshDirectActions();
+        RefreshBookSummary();
         trialResult.Clear();
         preview.Text = "請按「檢查差異」更新預覽。";
     }
@@ -476,10 +496,14 @@ internal sealed partial class Workshop : Window
     private sealed class FieldRow(WorkshopField field, string? value)
     {
         public int Node => field.Node;
+        public string Attribute => field.Attribute;
         public string Id => field.Id;
+        public string? Effect => field.Effect;
+        public bool Condition => field.Condition;
         public string Rule => field.Rule;
         public string Label => field.Label;
         public string Original => field.Original;
+        public string Initial { get; } = value ?? field.Original;
         public string Hint => field.Hint;
         public string Value { get; set; } = value ?? field.Original;
     }

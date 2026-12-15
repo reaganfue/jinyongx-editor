@@ -17,8 +17,7 @@ internal sealed class WorkshopNameConverter : IValueConverter
         if (value is not string key) return "";
         if (Equals(parameter, "Quantity")) return QuantityHints.GetValueOrDefault(key, "");
         if (!Equals(parameter, "Effect")) return GameXml.Traditional(key);
-        string name = Workshop.EffectTitle(key);
-        return name == key ? key : $"{name}    {key}";
+        return Workshop.EffectDisplay(key);
     }
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => Binding.DoNothing;
 }
@@ -70,13 +69,13 @@ internal sealed partial class Workshop
                 row.Elements().Any(Quantity));
         }).OrderBy(e => e.Key, StringComparer.CurrentCulture).ToList();
         suggested.Clear();
+        LoadArgumentOptions(rows);
         if (item)
         {
             formulas = rows.SelectMany(item => item.Elements("skills").Elements("skill"))
                 .Select(node => node.Attr("levelformula")).Prepend("").Distinct().ToArray();
-            var book = new Catalog(scriptsDir, null);
-            externalNames = book.Skills["sk"].Keys.Order().ToArray();
-            specialNames = book.Skills["sp"].Keys.Order().ToArray();
+            externalNames = argumentOptions["skill"];
+            specialNames = argumentOptions["specialskill"];
             foreach (string kind in new[] { "trigger", "require" })
             {
                 var names = rows.SelectMany(row => row.Elements(kind)).Select(node => node.Attr("name"));
@@ -203,19 +202,29 @@ internal sealed partial class Workshop
             string.IsNullOrEmpty(categories) ? table.Definition.Title : categories;
         subject.Text = newFromBlank ? $"新品草稿　·　{family}" : $"{GameXml.Traditional(key)}　·　{family}";
         glyph.Text = family[..1];
+        if (newSkillOnly) ShowCreationTitle();
         if (table.Definition == WorkshopDefinition.Items)
         {
             form.Children.Add(Caption("道具數值", true));
             form.Children.Add(itemNumbers);
         }
-        form.Children.Add(Caption("基本資料", true));
+        bool internalSkill = table.Definition == WorkshopDefinition.Internals;
+        if (internalSkill)
+        {
+            form.Children.Add(Caption("內功增幅", true));
+            form.Children.Add(Caption("以 10 級為基準，填 65 代表 65%。攻防增幅隨等級等比例成長，暴擊率增幅到 10 級為止。"));
+            form.Children.Add(Caption("基礎暴擊率 20% 配上 50% 增幅，結果為 30%。指定內功加成只另外放大攻防。"));
+        }
+        else form.Children.Add(Caption("基本資料", true));
         var pair = new UniformGrid { Columns = 2 };
         form.Children.Add(pair);
         bool childSection = false;
         bool advancedSection = false;
         foreach (var row in fieldRows)
         {
-            bool full = row.Id is "desc" or "info";
+            if (row.Rule is "range" or "optional-range" || creationMoves != null && row.Node >= 0) continue;
+            if (newSkillOnly && design?.RemovedTriggers?.Contains(row.Node) == true) continue;
+            bool full = row.Attribute is "desc" or "info" || newSkillOnly && row.Attribute == "buff";
             if (!advancedSection && table.Definition == WorkshopDefinition.Items && row.Id == "buff")
             {
                 advancedSection = true;
@@ -232,7 +241,11 @@ internal sealed partial class Workshop
                 form.Children.Add(pair);
             }
             var block = new StackPanel { Margin = new Thickness(1, 6, 12, 6) };
-            var label = Caption(row.Label);
+            bool ratio = internalSkill && row.Id is "attack" or "defence" or "critical";
+            string fieldLabel = ratio ? row.Label + "（%）" : row.Label;
+            if (newSkillOnly && row.Node >= 0 && fieldRows.Find(f => f.Id == $"{row.Node}/name") is { } move)
+                fieldLabel = $"絕技 · {move.Value} · {row.Label.Split(" · ")[^1]}";
+            var label = Caption(fieldLabel);
             label.ToolTip = row.Hint;
             block.Children.Add(label);
             void Value(string value)
@@ -241,10 +254,14 @@ internal sealed partial class Workshop
                 bool changed = value != row.Original;
                 string previous = row.Rule == "drop" && row.Original is "true" or "false"
                     ? row.Original == "true" ? "開啟" : "關閉" : Short(row.Original);
-                label.Text = changed ? $"{row.Label}　·　原值 {previous}" : row.Label;
+                label.Text = changed ? $"{fieldLabel}　·　{(ratio ? "原係數" : "原值")} {previous}" : fieldLabel;
                 label.Foreground = Brush(changed ? "#915318" : "#46645B");
                 label.ToolTip = row.Hint + "\n原值　" + row.Original;
-                if (!updating) InvalidatePreview();
+                if (!updating)
+                {
+                    if (row.Node >= 0 && row.Attribute is "name" or "level") BuildRanges();
+                    InvalidatePreview();
+                }
             }
             if (row.Id == "drop")
             {
@@ -279,13 +296,22 @@ internal sealed partial class Workshop
             {
                 var box = Named(new TextBox { Text = row.Value, ToolTip = row.Hint, TextWrapping = TextWrapping.Wrap,
                     MaxHeight = full ? 126 : 80, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                    MinHeight = full ? 65 : 32, AcceptsReturn = full }, row.Label);
+                    MinHeight = full && row.Attribute != "buff" ? 65 : 32, AcceptsReturn = full && row.Attribute != "buff" }, row.Label);
                 box.TextChanged += (_, _) =>
                 {
                     Value(box.Text);
                     if (row.Id == "pic") UpdateArtwork(box.Text);
                 };
-                block.Children.Add(box);
+                if (newSkillOnly && row.Attribute == "buff") block.Children.Add(MoveEffectsEditor(box, "武功本體"));
+                else if (ratio) block.Children.Add(RatioEditor(box, row.Label, row.Original));
+                else if (row.Effect != null) block.Children.Add(ArgumentEditor(box, row.Label, row.Effect, row.Condition));
+                else
+                {
+                    block.Children.Add(box);
+                    if (row.Id == "buff" || row.Id.EndsWith("/buff", StringComparison.Ordinal))
+                        block.Children.Add(Caption(table.Definition != WorkshopDefinition.Items
+                            ? "狀態名.強度.回合.機率，多項用 # 分隔。例　定身.1.2.100" : row.Hint));
+                }
                 if (row.Id == "pic")
                 {
                     picture = box;

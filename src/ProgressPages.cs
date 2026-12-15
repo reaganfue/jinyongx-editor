@@ -225,7 +225,7 @@ public partial class MainWindow
         try
         {
             Open(DirectoryMode ? WorkingFolder : path, path);
-            string next = lab == null ? $"請先在遊戲重新讀取 {Path.GetFileName(path)}，避免舊進度覆蓋。" : "只影響隔離副本。";
+            string next = lab == null ? $"請先在遊戲重新讀取{(IsVanilla ? "原版" : "")} {Path.GetFileName(path)}，避免舊進度覆蓋。" : "只影響隔離副本。";
             Status(backup == null ? "目前磁碟已是相同內容，無須重寫。" : $"已{verb}並重讀。{next}\n備份　{backup}");
         }
         catch (Exception error) when (GameXml.Expected(error))
@@ -252,8 +252,10 @@ public partial class MainWindow
     internal string? CommitDraft()
     {
         string? backup;
-        using (LockDefinitions())
+        if (IsVanilla) backup = store!.Save(draft!.Encode());
+        else
         {
+            using var definitions = LockDefinitions();
             Books.VerifySources();
             VerifyRelationSources();
             backup = store!.Save(draft!.Encode());
@@ -277,8 +279,10 @@ public partial class MainWindow
     internal void RestoreBackup(string path)
     {
         string? backup;
-        using (LockDefinitions())
+        if (IsVanilla) backup = store!.Restore(path);
+        else
         {
+            using var definitions = LockDefinitions();
             var module = Directory.GetParent(Books.Scripts)!;
             bool hasDefinitions = lab != null || module.Parent?.Parent?.Parent is { } root &&
                 Directory.Exists(Path.Combine(root.FullName, "DefinitionBackups"));

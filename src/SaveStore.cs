@@ -12,7 +12,7 @@ internal sealed class SaveStore
 {
     private readonly byte[] original;
     private readonly string saveDirectory;
-    private readonly string manifestPath;
+    private readonly string? manifestPath;
     private readonly string sharedPath;
     private readonly SupportFingerprint? support;
 
@@ -26,12 +26,13 @@ internal sealed class SaveStore
 
         string slot = Path.GetFileName(Source);
         string moduleDirectory = Path.GetDirectoryName(saveDirectory) ?? saveDirectory;
-        string manifestDirectory = Path.GetDirectoryName(moduleDirectory) ?? moduleDirectory;
-        manifestPath = Path.Combine(manifestDirectory, "SSWS.xml");
+        IsVanilla = IsVanillaSlot(Source);
+        if (!IsVanilla)
+            manifestPath = Path.Combine(Path.GetDirectoryName(moduleDirectory) ?? moduleDirectory, "SSWS.xml");
         sharedPath = Path.Combine(moduleDirectory, "moddata.xml");
-        BackupFolder = Path.Combine(moduleDirectory, "EditorBackups", slot);
+        BackupFolder = Path.Combine(moduleDirectory, IsVanilla ? "VanillaEditorBackups" : "EditorBackups", slot);
 
-        if (!IsSavesDirectory(saveDirectory) || !IsSlotName(slot))
+        if (!IsVanilla && !IsModSlot(Source))
         {
             WriteBlock = "此進度是獨立檔案，只能另存 XML 副本。";
             return;
@@ -40,14 +41,19 @@ internal sealed class SaveStore
         try
         {
             RejectLinks(Source);
-            RejectLinks(manifestPath);
             RejectLinks(sharedPath);
-            byte[] manifest = ReadFile(manifestPath, "SSWS.xml");
-            byte[] shared = ReadFile(sharedPath, "模組的 moddata.xml");
-            ValidateManifest(manifest);
-            if (ParseXml(shared, "模組的 moddata.xml").Root?.Name != "globalsave")
-                throw new InvalidDataException("模組的 moddata.xml 缺少 globalsave 根節點。");
-            support = new SupportFingerprint(Hash(manifest), Hash(shared));
+            string manifestHash = "";
+            if (manifestPath != null)
+            {
+                RejectLinks(manifestPath);
+                byte[] manifest = ReadFile(manifestPath, "SSWS.xml");
+                ValidateManifest(manifest);
+                manifestHash = Hash(manifest);
+            }
+            byte[] shared = ReadFile(sharedPath, SharedLabel);
+            if (ParseXml(shared, SharedLabel).Root?.Name != "globalsave")
+                throw new InvalidDataException($"{SharedLabel} 缺少 globalsave 根節點。");
+            support = new SupportFingerprint(manifestHash, Hash(shared));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
         {
@@ -56,9 +62,11 @@ internal sealed class SaveStore
     }
 
     public string Source { get; }
+    public bool IsVanilla { get; }
     public byte[] Original => (byte[])original.Clone();
     public string? WriteBlock { get; }
     public string BackupFolder { get; }
+    private string SharedLabel => IsVanilla ? "原版的 moddata.xml" : "模組的 moddata.xml";
 
     public void Export(byte[] candidate, string destination)
     {
@@ -69,8 +77,8 @@ internal sealed class SaveStore
         string folder = Path.GetDirectoryName(destination)!;
         for (string? ancestor = folder; ancestor != null; ancestor = Path.GetDirectoryName(ancestor))
         {
-            if (IsSavesDirectory(ancestor))
-                throw new IOException("請選擇 SSWS 存檔資料夾以外的位置另存副本。");
+            if (IsSavesDirectory(ancestor, "SSWS") || IsSavesDirectory(ancestor, "gamedata"))
+                throw new IOException("請選擇遊戲存檔資料夾以外的位置另存副本。");
         }
 
         string stage = StagePath(folder);
@@ -95,9 +103,11 @@ internal sealed class SaveStore
 
     public string? Save(byte[] candidate)
     {
-        RequireWritable();
+        RequireWritableProgress();
         candidate = CopyCandidate(candidate);
-        return WithLockedSlot(current =>
+        if (IsVanilla && !candidate.AsSpan().SequenceEqual(original))
+            ValidateVanillaChanges(candidate);
+        return WithLockedProgress(current =>
         {
             if (current.AsSpan().SequenceEqual(candidate))
                 return null;
@@ -108,8 +118,8 @@ internal sealed class SaveStore
 
     public byte[] PreviewRestore(string backupPath)
     {
-        RequireWritable();
-        return WithLockedSlot(current =>
+        RequireWritableProgress();
+        return WithLockedProgress(current =>
         {
             RequireOriginal(current);
             return ReadRestore(backupPath, current);
@@ -118,8 +128,8 @@ internal sealed class SaveStore
 
     public string? Restore(string backupPath)
     {
-        RequireWritable();
-        return WithLockedSlot(current =>
+        RequireWritableProgress();
+        return WithLockedProgress(current =>
         {
             RequireOriginal(current);
             byte[] candidate = ReadRestore(backupPath, current);
@@ -163,25 +173,31 @@ internal sealed class SaveStore
         return new HeldMutex(mutex);
     }
 
-    internal T WithLockedSlot<T>(Func<byte[], T> operation) =>
+    internal T WithLockedSlot<T>(Func<byte[], T> operation)
+    {
+        RequireWritable();
+        return WithLockedProgress(operation);
+    }
+
+    private T WithLockedProgress<T>(Func<byte[], T> operation) =>
         WithMutex(Source, () =>
         {
             RejectLinks(Source);
-            RejectLinks(manifestPath);
             RejectLinks(sharedPath);
-            using var manifest = OpenLock(manifestPath, "SSWS.xml", FileShare.Read);
-            using var shared = OpenLock(sharedPath, "模組的 moddata.xml", FileShare.Read);
+            if (manifestPath != null) RejectLinks(manifestPath);
+            using var manifest = manifestPath == null ? null : OpenLock(manifestPath, "SSWS.xml", FileShare.Read);
+            using var shared = OpenLock(sharedPath, SharedLabel, FileShare.Read);
             using var slot = OpenLock(Source, "目前選取的存檔", FileShare.Read | FileShare.Delete);
-            if (new SupportFingerprint(Hash(manifest), Hash(shared)) != support)
-                throw new IOException("SSWS.xml 或模組的 moddata.xml 已變更，請重新載入並核對草稿。");
+            if (new SupportFingerprint(manifest == null ? "" : Hash(manifest), Hash(shared)) != support)
+                throw new IOException($"{(IsVanilla ? SharedLabel : "SSWS.xml 或模組的 moddata.xml")} 已變更，請重新載入並核對草稿。");
 
             return operation(ReadFile(Source, "目前選取的存檔", FileShare.Read | FileShare.Delete));
         });
 
-    // 模組配套檔只讀，並在核對至替換完成期間保持開啟，限制寫入與更名。
+    // 配套檔在核對至替換完成期間保持唯讀鎖定。
     private string Commit(byte[] candidate)
     {
-        DirectItemStore.RequireComplete(Path.GetDirectoryName(saveDirectory)!);
+        if (!IsVanilla) DirectItemStore.RequireComplete(Path.GetDirectoryName(saveDirectory)!);
         var receipt = new Receipt(1, Source, Hash(original), Hash(candidate), support!);
         string backup = CreateBackup(receipt);
         string stage = StagePath(saveDirectory);
@@ -286,7 +302,7 @@ internal sealed class SaveStore
         if (receipt is not { Version: 1 } || !string.Equals(receipt.Source, Source, StringComparison.OrdinalIgnoreCase))
             throw new IOException("備份收據的槽位或路徑與目前選取不符。");
         if (receipt.Support != support)
-            throw new IOException("目前模組版本或共用進度與備份收據不符。");
+            throw new IOException(IsVanilla ? "目前原版共用進度與備份收據不符。" : "目前模組版本或共用進度與備份收據不符。");
         byte[] contents = ReadFile(path, "XML 備份");
         ValidateSave(contents, "XML 備份");
         if (receipt.Before != Hash(contents))
@@ -296,8 +312,36 @@ internal sealed class SaveStore
 
     internal void RequireWritable()
     {
+        RequireWritableProgress();
+        if (IsVanilla) throw new InvalidOperationException("此操作需要 SSWS V19 進度。");
+    }
+
+    private void RequireWritableProgress()
+    {
         if (WriteBlock != null)
             throw new InvalidOperationException(WriteBlock);
+    }
+
+    private void ValidateVanillaChanges(byte[] candidate)
+    {
+        var expected = new SaveDraft(original);
+        var proposed = new SaveDraft(candidate).Root;
+        var roles = expected.Root.Elements("Roles").Zip(proposed.Elements("Roles")).ToArray();
+        for (int index = 0; index < roles.Length; index++)
+        {
+            var (before, after) = roles[index];
+            foreach (string field in Rules.Fields.Keys)
+            {
+                string value = after.Attr(field);
+                if (before.Attr(field) != value)
+                    expected.Apply(Rules.Attribute(expected.Root, index, field, Rules.Number(value), applyModLimit: false));
+            }
+        }
+        string money = proposed.ValueOf("money");
+        if (expected.Root.ValueOf("money") != money)
+            expected.Apply(Rules.Money(expected.Root, Rules.Number(money)));
+        if (!expected.Encode().AsSpan().SequenceEqual(candidate))
+            throw new InvalidDataException("原版只可寫回現有的角色基本數值與銀兩。請重新開啟該槽，再於原版進度上編輯。");
     }
 
     internal void RequireOriginal(byte[] current)
@@ -319,9 +363,15 @@ internal sealed class SaveStore
         name.Length > 4 && name.StartsWith("save", StringComparison.OrdinalIgnoreCase)
         && name[4..].All(char.IsAsciiDigit);
 
-    private static bool IsSavesDirectory(string path) =>
+    internal static bool IsVanillaSlot(string path) => IsSlot(path, "gamedata");
+    internal static bool IsModSlot(string path) => IsSlot(path, "SSWS");
+
+    private static bool IsSlot(string path, string parent) => IsSlotName(Path.GetFileName(path))
+        && Path.GetDirectoryName(path) is string folder && IsSavesDirectory(folder, parent);
+
+    private static bool IsSavesDirectory(string path, string parent) =>
         string.Equals(Path.GetFileName(path), "saves", StringComparison.OrdinalIgnoreCase)
-        && string.Equals(Path.GetFileName(Path.GetDirectoryName(path)), "SSWS", StringComparison.OrdinalIgnoreCase);
+        && string.Equals(Path.GetFileName(Path.GetDirectoryName(path)), parent, StringComparison.OrdinalIgnoreCase);
 
     internal static void ValidateManifest(byte[] manifest)
     {

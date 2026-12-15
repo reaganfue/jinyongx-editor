@@ -43,6 +43,7 @@ public partial class MainWindow
 
     private void ShowRoles(int? suggestedLevel)
     {
+        bool vanilla = IsVanilla;
         var fields = Fields.Keys.ToArray();
         var attributes = new UniformGrid { Columns = 5, Margin = new Thickness(0,6,0,6) };
         for (int i = 0; i < fields.Length; i++)
@@ -65,25 +66,32 @@ public partial class MainWindow
         var mode = Mode();
         var input = Input("角色目標值", suggestedLevel?.ToString() ?? old, 134);
         var diff = Warning("");
-        int NewValue() => HeroAttributes.Validate(Person, field,
-            Target(old, input.Text, mode.SelectedIndex, field is "level" or "maxhp" or "maxmp" ? 1 : 0));
+        int NewValue()
+        {
+            int target = Target(old, input.Text, mode.SelectedIndex, field is "level" or "maxhp" or "maxmp" ? 1 : 0);
+            return vanilla ? target : HeroAttributes.Validate(Person, field, target);
+        }
         Watch(diff, () => $"{old} → {NewValue()}", input, mode);
         var edit = Row(Label(Fields[field], 16, "#15584D", true), mode, input);
-        bool heroField = HeroAttributes.IsHeroField(Person, field);
+        bool heroField = !vanilla && HeroAttributes.IsHeroField(Person, field);
         if (heroField) edit.Children.Add(ActionButton("填入 900", () =>
         {
             mode.SelectedIndex = 0;
             input.Text = HeroLimitPatch.Maximum.ToString();
         }));
-        edit.Children.Add(ActionButton("加入草稿", () => Stage(Attribute(Save, actor, field, NewValue())), true));
+        edit.Children.Add(ActionButton("加入草稿", () => Stage(Attribute(Save, actor, field, NewValue(), applyModLimit: !vanilla)), true));
         edit.Children.Add(diff);
         Card($"{Identity(Person)}　｜　成長模板　{Person.Attr("grow_template")}", attributes, edit,
-            heroField ? Row(ActionButton("檢查主角突破", () => ShowPage(8)), HeroStatus())
+            vanilla ? Hint("編輯原版進度的基礎值。遊戲讀檔後可能依原版規則調整數值。")
+                : heroField ? Row(ActionButton("檢查主角突破", () => ShowPage(8)), HeroStatus())
                 : field is "level" or "exp" or "leftpoint" ? Hint("剩餘點數在遊戲內分配到六維。自然升級發放 2 點，直接改等級只寫入等級。")
                 : Hint("點選上方數值編輯存檔基值。保留既有高值，遊戲載入後可能依本版設定調整。"));
 
-        if (Person.Attr("key") == "主角") ShowHeroCombat();
-        ShowGrowth();
+        if (!vanilla)
+        {
+            if (Person.Attr("key") == "主角") ShowHeroCombat();
+            ShowGrowth();
+        }
 
         string silver = Save.ValueOf("money");
         var moneyMode = Mode();
@@ -96,6 +104,11 @@ public partial class MainWindow
         var silverButton = ActionButton("調整銀兩", () => Stage(Money(Save, Total())), true);
         silverButton.MinWidth = 105;
         var silverRow = Row(silverLabel, moneyMode, money, silverButton, moneyDiff, Hint("本槽草稿"));
+        if (vanilla)
+        {
+            Card("全隊銀兩", silverRow);
+            return;
+        }
         const string title = "全隊銀兩與金元寶";
         if (SharedProgress.Yuanbao(Books.Shared) is not { } currency)
         {

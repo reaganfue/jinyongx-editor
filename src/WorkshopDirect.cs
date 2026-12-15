@@ -8,7 +8,7 @@ namespace JinYongX;
 internal sealed partial class Workshop
 {
     internal sealed record DirectSaveResult(string Source, string? Name, string Backup, string? Action = null,
-        string? DefinitionKey = null, string? SkillKind = null);
+        string? DefinitionKey = null, string? SkillKind = null, string? SkillBackup = null);
     internal DirectSaveResult? DirectResult { get; private set; }
     internal Func<string, bool> ConfirmDirect { get; set; }
     private SaveStore? directSlot;
@@ -64,7 +64,9 @@ internal sealed partial class Workshop
         if (directSlot == null) return;
         originalType = item ? table!.Entries.First(e => e.Attr("name") == key).Attr("type") : null;
         directHint.Visibility = directBlock == null ? Visibility.Visible : Visibility.Collapsed;
-        directHint.Text = "按右上角「直接儲存」可寫回原遊戲。下方操作只用於建立獨立測試副本。";
+        directHint.Text = !item && copy
+            ? "按「製成秘籍並入袋」可同時新增武功與書籍。右上角「只存武功」會保留背包原樣。"
+            : "按右上角「直接儲存」可寫回原遊戲。下方操作只用於建立獨立測試副本。";
         directSave.Visibility = key != null ? Visibility.Visible : Visibility.Collapsed;
         saveItem.Visibility = item ? Visibility.Visible : Visibility.Collapsed;
         directRestore.Visibility = item && restoreFolder != null && !copy ? Visibility.Visible : Visibility.Collapsed;
@@ -230,7 +232,8 @@ public partial class MainWindow
                 summary = $"已將「{name}」× 1 存入 {Path.GetFileName(result.Source)} 背包。";
             }
             ShowPage(2);
-            Status($"{summary}請重啟遊戲並讀取這一槽。\n備份　{result.Backup}");
+            string extra = result.SkillBackup == null ? "" : $"\n武功備份　{result.SkillBackup}";
+            Status($"{summary}請重啟遊戲並讀取這一槽。\n備份　{result.Backup}{extra}");
         }
         catch (Exception error) when (GameXml.Expected(error))
         {

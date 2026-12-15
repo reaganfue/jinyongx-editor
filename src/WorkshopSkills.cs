@@ -36,29 +36,34 @@ internal sealed partial class Workshop
         bonusBody.Children.Clear();
         if (key == null || table == null || bonusTab.Visibility != Visibility.Visible) return;
         var templates = table.BonusTemplates();
-        var source = XElement.Parse(table.SourceXml(key));
-        bonusBody.Children.Add(Caption("範本效果", true));
-        bonusBody.Children.Add(Caption("等級和參數可在「編輯參數」調整。取消勾選後，該列不會寫入新定義。"));
+        var source = XElement.Parse(sourceXml.Text);
+        static string Describe(string name, string args) =>
+            EffectGuide.For(name, skill: true).Describe(name, args);
+        if (newSkillOnly)
+            bonusBody.Children.Add(Caption("選取效果後按「加入效果」，設定觸發等級與加成。自創武功不會沿用素材的分級效果。"));
+        else bonusBody.Children.Add(Caption("範本效果", true));
+        if (!newSkillOnly) bonusBody.Children.Add(Caption("等級和參數可在「編輯參數」調整。取消勾選後，該列不會寫入新定義。"));
         foreach (var (node, i) in source.Elements().Select((e, i) => (e, i)).Where(p => p.e.Name == "trigger"))
         {
+            if (newSkillOnly && removed.Contains(i)) continue;
             var toggle = new CheckBox
             {
                 IsChecked = !removed.Contains(i), Margin = new Thickness(0, 3, 0, 5),
-                Content = $"保留第 {i + 1} 列　{node.Attr("lv")} 級　{EffectTitle(node.Attr("name"))}　{GameXml.Traditional(node.Attr("argvs"))}"
+                Content = $"保留第 {i + 1} 列　{node.Attr("lv")} 級　{EffectDisplay(node.Attr("name"))}　{Describe(node.Attr("name"), node.Attr("argvs"))}"
             };
             toggle.Checked += (_, _) => { removed.Remove(i); InvalidatePreview(); };
             toggle.Unchecked += (_, _) => { removed.Add(i); InvalidatePreview(); };
             bonusBody.Children.Add(toggle);
         }
-        bonusBody.Children.Add(Caption("新增分級效果", true));
-        var options = Named(new ComboBox { Width = 270, SelectedIndex = 0, ItemsSource = templates.Select(b =>
-            $"{EffectTitle(b.Name)}　{GameXml.Traditional(b.Args)}").ToArray() }, "武學效果範本");
+        bonusBody.Children.Add(Caption(newSkillOnly ? "分級成長" : "新增分級效果", true));
+        var options = Named(new ComboBox { Width = 380, SelectedIndex = 0, ItemsSource = templates.Select(b =>
+            $"{EffectTitle(b.Name)}　{Describe(b.Name, b.Args)}").ToArray() }, "武學效果範本");
         var add = MakeButton("加入效果");
         var bar = new WrapPanel();
         bar.Children.Add(options);
         bar.Children.Add(add);
         bonusBody.Children.Add(bar);
-        bonusBody.Children.Add(Caption("選一個本表效果作為起點，再調整等級和參數。名稱請用遊戲原文。"));
+        bonusBody.Children.Add(Caption("選擇本表範例，再調整觸發等級和加成。從清單選取的名稱會自動存為遊戲原文。"));
         var panel = new StackPanel();
         bonusBody.Children.Add(panel);
         add.Click += (_, _) =>
@@ -85,10 +90,9 @@ internal sealed partial class Workshop
                 var delete = MakeButton("移除");
                 delete.Click += (_, _) => { bonuses.RemoveAt(index); Draw(); };
                 line.Children.Add(level);
-                line.Children.Add(Caption("參數"));
-                line.Children.Add(args);
                 line.Children.Add(delete);
                 panel.Children.Add(line);
+                panel.Children.Add(ArgumentEditor(args, id, b.Name));
             }
         }
         Draw();

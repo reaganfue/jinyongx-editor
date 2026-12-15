@@ -21,7 +21,7 @@ internal sealed record WorkshopDefinition(string File, string Element, string Ti
 }
 
 internal sealed record WorkshopField(string Id, int Node, string Attribute, string Label, string Original,
-    string Rule = "", string Hint = "");
+    string Rule = "", string Hint = "", string? Effect = null, bool Condition = false);
 
 internal sealed record WorkshopDraft(int Schema, string File, string SourceSha256, string Key, string? NewKey,
     Dictionary<string, string> Values,
@@ -29,7 +29,10 @@ internal sealed record WorkshopDraft(int Schema, string File, string SourceSha25
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<ItemSkill>? Skills = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<SkillBonus>? Bonuses = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int[]? RemovedTriggers = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool FromBlank = false);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool FromBlank = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool NewSkillOnly = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] MoveSource[]? Creator = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ManualOptions? Manual = null);
 
 internal sealed record WorkshopChange(string Label, string Before, string After);
 
@@ -55,13 +58,17 @@ internal sealed partial class WorkshopTable
 
     private static readonly Dictionary<string, string> InternalFields = new()
     {
-        ["attack"] = "攻擊", ["defence"] = "防禦", ["critical"] = "暴擊",
+        ["attack"] = "攻擊增幅", ["defence"] = "防禦增幅", ["critical"] = "基礎暴擊率增幅",
         ["yang"] = "陽性", ["yin"] = "陰性", ["hard"] = "難度", ["info"] = "說明"
+    };
+
+    private static readonly Dictionary<string, string> RangeFields = new()
+    {
+        ["castsize"] = "攻擊距離", ["coversize"] = "範圍大小", ["covertype"] = "範圍形狀"
     };
 
     private static readonly Dictionary<string, string> SpecialFields = new()
     {
-        ["castsize"] = "施放範圍", ["coversize"] = "效果範圍", ["covertype"] = "範圍代碼",
         ["costball"] = "怒氣消耗", ["costMp"] = "內力消耗", ["cd"] = "冷卻",
         ["hitself"] = "作用自身", ["buff"] = "附加效果", ["info"] = "說明"
     };
@@ -70,7 +77,7 @@ internal sealed partial class WorkshopTable
     {
         ["lv"] = "觸發等級", ["level"] = "等級", ["requirelv"] = "所需等級", ["costball"] = "怒氣消耗",
         ["cd"] = "冷卻", ["power"] = "威力", ["poweradd"] = "威力加成", ["buff"] = "附加效果",
-        ["castsize"] = "施放範圍", ["coversize"] = "效果範圍", ["covertype"] = "範圍代碼", ["hard"] = "難度"
+        ["hard"] = "難度", ["info"] = "說明"
     };
 
     private readonly byte[] original;
@@ -102,6 +109,13 @@ internal sealed partial class WorkshopTable
     public WorkshopDefinition Definition { get; }
     public string SourceSha256 { get; }
     internal IEnumerable<XElement> Entries => rows.Values.SelectMany(group => group).Select(row => new XElement(row));
+
+    internal IEnumerable<string> BuffNames => resources.Value?.Root?.Elements("resource")
+        .Select(node => node.Attr("key")).Where(key => key.StartsWith("buff.", StringComparison.Ordinal))
+        .Select(key => key[5..]) ?? [];
+
+    internal IEnumerable<string> AoyiNames => OptionalTable("aoyis.xml")?.Root?.Elements("aoyi")
+        .Select(node => node.Attr("name")) ?? [];
 
     public List<WorkshopEffect> Effects(string key) =>
         Definition == WorkshopDefinition.Items ? ItemDesign.Read(Row(key)) : [];
@@ -147,11 +161,23 @@ internal sealed partial class WorkshopTable
         }).ToArray();
     }
 
-    public IReadOnlyList<WorkshopField> Fields(string key, bool fromBlank = false)
+    public IReadOnlyList<WorkshopField> Fields(string key, bool fromBlank = false, MoveSource[]? creator = null)
     {
-        XElement row = Row(key);
+        XElement row = SkillBasis(key, creator);
         if (fromBlank) row = BlankItem(row);
         var fields = new List<WorkshopField>();
+        void AddRange(XElement node, int index, string prefix)
+        {
+            foreach (var (attribute, label) in RangeFields)
+            {
+                string id = index < 0 ? attribute : $"{index}/{attribute}";
+                bool optional = node.Name == "skill" || node.Name == "level" && attribute != "covertype";
+                fields.Add(new(id, index, attribute, $"{prefix} · {label}", node.Attr(attribute),
+                    optional ? "optional-range" : "range"));
+            }
+        }
+        if (Definition == WorkshopDefinition.Skills || Definition == WorkshopDefinition.Specials)
+            AddRange(row, -1, Definition == WorkshopDefinition.Skills ? "普通招式" : "特殊技能");
         var names = Definition == WorkshopDefinition.Items ? ItemFields :
             Definition == WorkshopDefinition.Skills ? SkillFields :
             Definition == WorkshopDefinition.Specials ? SpecialFields : InternalFields;
@@ -168,15 +194,18 @@ internal sealed partial class WorkshopTable
         foreach (var (node, index) in row.Elements().Select((node, index) => (node, index)))
         {
             string? effect = (string?)node.Attribute("name");
+            string display = Workshop.EffectDisplay(effect ?? "");
             string? prefix = node.Name.LocalName switch
             {
-                "trigger" => $"效果 {index + 1} · {effect}",
-                "require" => $"條件 {index + 1} · {effect}",
+                "trigger" => $"效果 {index + 1} · {display}",
+                "require" => $"條件 {index + 1} · {display}",
                 "level" => $"分級 {index + 1}",
                 "unique" => $"絕技 {index + 1} · {effect}",
                 _ => null
             };
             if (prefix is null || node.Name.Namespace != XNamespace.None) continue;
+            if (Definition != WorkshopDefinition.Items && node.Name.LocalName is "unique" or "level")
+                AddRange(node, index, node.Name == "level" ? $"第 {node.Attr("level")} 級" : $"絕技 · {effect}");
             foreach (XAttribute attribute in node.Attributes().Where(attribute => attribute.Name.Namespace == XNamespace.None))
             {
                 string attr = attribute.Name.LocalName;
@@ -193,7 +222,7 @@ internal sealed partial class WorkshopTable
                         "pair" => "2 個整數參數，以半形逗號分隔",
                         _ => "沿用原參數格式（結算方式待實測）"
                     };
-                    fields.Add(new(id, index, attr, $"{prefix} · 參數", attribute.Value, rule, hint));
+                    fields.Add(new(id, index, attr, $"{prefix} · 參數", attribute.Value, rule, hint, effect, node.Name == "require"));
                 }
                 else if (Definition != WorkshopDefinition.Items && SkillChildFields.TryGetValue(attr, out var label))
                 {
@@ -204,7 +233,7 @@ internal sealed partial class WorkshopTable
         return fields;
     }
 
-    public string SourceXml(string key) => Row(key).ToString();
+    public string SourceXml(string key, MoveSource[]? creator = null) => SkillBasis(key, creator).ToString();
 
     public IReadOnlyList<WorkshopChange> Preview(WorkshopDraft draft) => Prepare(draft).Changes;
 
@@ -433,10 +462,13 @@ internal sealed partial class WorkshopTable
             throw new InvalidDataException("設計稿與本次開啟的來源表版本不同，請選用相符的 Scripts。");
         if ((draft.Effects is not null || draft.Skills is not null) && Definition != WorkshopDefinition.Items)
             throw new InvalidDataException("只有道具表支援編輯效果、條件及附帶技能清單。");
+        if ((draft.Creator != null && !draft.NewSkillOnly) ||
+            (draft.NewSkillOnly && (Definition.SkillKind == null || draft.NewKey is null)))
+            throw new InvalidDataException("自創武功須使用獨立的武學名稱，不能取代範本。");
         if (draft.FromBlank && (Definition != WorkshopDefinition.Items || draft.NewKey is null))
             throw new InvalidDataException("從空白建立的設計稿須使用道具表及獨立新品名稱。");
 
-        XElement source = Row(draft.Key);
+        XElement source = SkillBasis(draft.Key, draft.Creator);
         XElement basis = draft.FromBlank ? BlankItem(source) : source;
         XElement update = new(basis);
         var changes = new List<WorkshopChange>();
@@ -455,7 +487,7 @@ internal sealed partial class WorkshopTable
             if (item) update.SetAttributeValue("drop", "false");
         }
 
-        var fields = Fields(draft.Key, draft.FromBlank).ToDictionary(field => field.Id, StringComparer.Ordinal);
+        var fields = Fields(draft.Key, draft.FromBlank, draft.Creator).ToDictionary(field => field.Id, StringComparer.Ordinal);
         XElement[] children = update.Elements().ToArray();
         foreach ((string id, string value) in draft.Values)
         {
@@ -471,9 +503,25 @@ internal sealed partial class WorkshopTable
             Validate(field, value);
             XElement element = field.Node < 0 ? update : children[field.Node];
             element.SetAttributeValue(field.Attribute,
-                Definition == WorkshopDefinition.Items && field.Node < 0 && value.Length == 0 &&
-                ItemAdvancedFields.ContainsKey(field.Attribute) ? null : value);
-            if (field.Rule != "drop") changes.Add(new(field.Label, field.Original, value));
+                value.Length == 0 && (field.Rule == "optional-range" ||
+                    Definition == WorkshopDefinition.Items && field.Node < 0 && ItemAdvancedFields.ContainsKey(field.Attribute))
+                    ? null : value);
+            if (Definition == WorkshopDefinition.Internals && id is "attack" or "defence" or "critical")
+            {
+                static string Describe(string raw) => EffectGuide.Percent(raw) is string percent
+                    ? $"{percent}%（係數 {raw}）" : raw;
+                changes.Add(new(field.Label, Describe(field.Original), Describe(value)));
+            }
+            else if (field.Rule is "range" or "optional-range")
+            {
+                string Display(string text) => text == "" ? "遊戲預設" :
+                    field.Attribute == "covertype" ? SkillRange.ShapeName(text) : text + " 格";
+                string label = field.Node >= 0 && children[field.Node].Name == "unique"
+                    ? $"絕技 · {draft.Values.GetValueOrDefault($"{field.Node}/name", children[field.Node].Attr("name"))} · {RangeFields[field.Attribute]}"
+                    : field.Label;
+                changes.Add(new(label, Display(field.Original), Display(value)));
+            }
+            else if (field.Rule != "drop") changes.Add(new(field.Label, field.Original, value));
         }
         if (Definition == WorkshopDefinition.Items)
         {
@@ -492,7 +540,11 @@ internal sealed partial class WorkshopTable
             // 例如交換內容與附加欄位均相同的兩列，實際定義不會改變。
             if ((draft.Effects is not null || draft.Skills is not null) && XNode.DeepEquals(source, update)) changes.Clear();
         }
-        else ValidateSkill(source, update, draft, changes);
+        else
+        {
+            ValidateSkill(source, update, draft, changes);
+            if (draft.Creator != null) CheckCreatedSkill(update, changes);
+        }
         return (update, changes);
     }
 
@@ -504,6 +556,17 @@ internal sealed partial class WorkshopTable
             decimal.TryParse(input, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out _);
         switch (field.Rule)
         {
+            case "optional-range" when value.Length == 0:
+                break;
+            case "range" or "optional-range":
+                if (field.Attribute == "covertype")
+                {
+                    if (!SkillRange.Shapes.ContainsKey(value) && !(value == "-1" && field.Rule == "optional-range"))
+                        throw new InvalidDataException($"{field.Label}請選擇支援的形狀。");
+                }
+                else if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out _))
+                    throw new InvalidDataException($"{field.Label}請填寫 0 以上的整數格數。");
+                break;
             case "unique" when !ValidSkillKey(value):
                 throw new InvalidDataException("絕技名稱不可為空或包含分隔符號。");
             case "flag" when value is not ("0" or "1"):
@@ -534,9 +597,9 @@ internal sealed partial class WorkshopTable
         "drop" => "drop",
         "pic" => "pic",
         "hitself" => "flag",
-        "costMp" or "level" or "cd" or "price" or "suit" or "tiaohe" or "lv" or "requirelv" or "costball" or
-            "castsize" or "coversize" or "covertype" or "hard" => "integer",
-        "basepower" or "step" or "attack" or "defence" or "critical" or "yang" or "yin" or
+        "costMp" or "level" or "cd" or "price" or "tiaohe" or "lv" or "requirelv" or "costball" or
+            "hard" => "integer",
+        "basepower" or "step" or "suit" or "attack" or "defence" or "critical" or "yang" or "yin" or
             "power" or "poweradd" => "decimal",
         _ => ""
     };

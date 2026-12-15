@@ -1,6 +1,5 @@
 using System.ComponentModel;
 using System.IO;
-using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -27,7 +26,8 @@ public partial class MainWindow : Window
     internal static readonly string DesktopGame = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "金庸群俠傳X 紳士版");
     private bool switching = true;
-    private bool DirectoryMode { get; set; }
+    private string? directorySource;
+    private bool DirectoryMode => directorySource != null;
     private int page;
     private Slot? selected;
     private SaveStore? store;
@@ -39,7 +39,8 @@ public partial class MainWindow : Window
     private XElement Save => draft!.Root;
     private XElement Person => Role(Save, actor);
     private Catalog Books => catalog!;
-    private string WorkingFolder => Path.GetDirectoryName(store!.Source)!;
+    private string WorkingFolder => directorySource ?? Path.GetDirectoryName(store!.Source)!;
+    private bool IsVanilla => store?.IsVanilla == true;
     private static Brush Ink(string color) => (SolidColorBrush)new BrushConverter().ConvertFromString(color)!;
 
     public MainWindow(string? path = null)
@@ -140,7 +141,8 @@ public partial class MainWindow : Window
 
     private static Slot Describe(string path)
     {
-        var name = Path.GetFileName(path);
+        string mode = SaveStore.IsVanillaSlot(path) ? "原版" : SaveStore.IsModSlot(path) ? "SSWS MOD" : "獨立檔案";
+        string name = $"{mode}　{Path.GetFileName(path)}";
         try
         {
             var root = new SaveDraft(new SaveStore(path).Original).Root;
@@ -156,21 +158,37 @@ public partial class MainWindow : Window
         string[] paths = [Path.Combine(full, "gamedata", "modcache", "SSWS", "saves"), Path.Combine(full, "saves"), full];
         var directory = paths.FirstOrDefault(Directory.Exists)
             ?? throw new DirectoryNotFoundException("找不到 SSWS 存檔，請選擇遊戲資料夾或開啟檔案。");
-        var files = Directory.EnumerateFiles(directory, "save*").Where(p =>
-            Regex.IsMatch(Path.GetFileName(p), @"\Asave[0-9]+\z", RegexOptions.IgnoreCase))
-            .OrderBy(p => p.Length).ThenBy(p => p, StringComparer.OrdinalIgnoreCase).ToArray();
+        var files = EnumerateSlots(directory).ToArray();
         Check(files.Length > 0, "資料夾內沒有 save 加數字的進度，請選擇其他位置或直接開啟單檔。");
         return files;
     }
 
+    private static IEnumerable<string> EnumerateSlots(string directory) =>
+        Directory.EnumerateFiles(directory, "save*").Where(p => SaveStore.IsSlotName(Path.GetFileName(p)))
+            .OrderBy(p => p.Length).ThenBy(p => p, StringComparer.OrdinalIgnoreCase);
+
+    internal static string[] FindEditableSlots(string input)
+    {
+        string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(input));
+        if (File.Exists(full)) return [full];
+        string gameData = Path.GetFileName(full).Equals("gamedata", StringComparison.OrdinalIgnoreCase)
+            ? full : Path.Combine(full, "gamedata");
+        string[] folders = [Path.Combine(gameData, "modcache", "SSWS", "saves"), Path.Combine(gameData, "saves")];
+        string[] existing = folders.Where(Directory.Exists).ToArray();
+        if (existing.Length == 0) return FindSlots(full);
+        string[] slots = existing.SelectMany(EnumerateSlots).ToArray();
+        Check(slots.Length > 0, "資料夾內沒有 save 加數字的原版或 SSWS 進度，請選擇其他位置或直接開啟單檔。");
+        return slots;
+    }
+
     private void Open(string input, string? preferred = null, bool keepRole = false)
     {
-        var options = FindSlots(input).Select(Describe).ToArray();
+        var options = FindEditableSlots(input).Select(Describe).ToArray();
         var chosen = options.FirstOrDefault(x => x.Path.Equals(preferred, StringComparison.OrdinalIgnoreCase))
             ?? (preferred == null ? options.FirstOrDefault(x => x.Error == null) ?? options[0] :
                 throw new IOException("原槽位已移動，請重新選擇來源。"));
         LoadSlot(chosen, options, keepRole);
-        DirectoryMode = Directory.Exists(input);
+        directorySource = Directory.Exists(input) ? Path.GetFullPath(input) : null;
     }
 
     private void LoadSlot(Slot slot, Slot[]? options = null, bool keepRole = false)
@@ -189,13 +207,13 @@ public partial class MainWindow : Window
         }
         var parent = Directory.GetParent(Path.GetDirectoryName(slot.Path)!)?.FullName ?? "";
         var tables = Path.Combine(parent, "Scripts");
-        var books = session == null ? null : new Catalog(tables, data!.WriteBlock == null ? Path.Combine(parent, "moddata.xml") : null);
-        var workspace = session == null ? null : ModLab.FromScripts(tables);
+        var books = session == null || data!.IsVanilla ? null : new Catalog(tables, data.WriteBlock == null ? Path.Combine(parent, "moddata.xml") : null);
+        var workspace = books == null ? null : ModLab.FromScripts(tables);
         switching = true;
         try
         {
             selected = slot;
-            heroFolder = GameFolder(slot.Path);
+            heroFolder = data?.IsVanilla == true ? null : GameFolder(slot.Path);
             store = data;
             draft = session;
             catalog = books;
@@ -216,6 +234,7 @@ public partial class MainWindow : Window
         ShowPage(page);
         if (session == null) Status(slot.Error!, true);
         else if (actor < 0) Status("原隊員已離隊或識別碼重複，請重新選擇隊員。", true);
+        else if (IsVanilla) Status("原版進度　可編輯角色基本數值與銀兩。" + (data!.WriteBlock ?? "寫回後請在遊戲內重新讀取原版槽位。"));
         else Status((data!.WriteBlock ?? (lab == null ? "SSWS V19　建議先另存副本，遊戲內效果待驗證。" : "隔離副本　寫回只影響此副本內的資料。"))
             + (books!.Issues.Count == 0 ? "" : "　" + string.Join("、", books.Issues)));
     }
@@ -241,12 +260,12 @@ public partial class MainWindow : Window
     {
         if (!Discardable()) return;
         if (selected == null) Open(DesktopGame);
-        else Open(DirectoryMode ? Path.GetDirectoryName(selected.Path)! : selected.Path, selected.Path);
+        else Open(directorySource ?? selected.Path, selected.Path);
     });
 
     private void Browse(object sender, RoutedEventArgs e) => Run(() =>
     {
-        var dialog = new OpenFolderDialog { Title = "選擇遊戲、SSWS 或 saves 資料夾" };
+        var dialog = new OpenFolderDialog { Title = "選擇遊戲、gamedata、SSWS 或 saves 資料夾" };
         if (dialog.ShowDialog(this) == true && Discardable()) Open(dialog.FolderName);
     });
 
@@ -258,6 +277,7 @@ public partial class MainWindow : Window
 
     private void ShowPage(int number, int? suggestedLevel = null)
     {
+        if (IsVanilla && number is not (0 or 5 or 6)) number = 0;
         page = number;
         Body.Children.Clear();
         Scroller.ScrollToHome();
@@ -265,12 +285,13 @@ public partial class MainWindow : Window
         Review.IsEnabled = ExportButton.IsEnabled = draft != null;
         Write.IsEnabled = draft?.Dirty == true && store?.WriteBlock == null;
         DraftLabel.Text = draft == null ? "尚未開啟進度" : draft.Dirty ? $"草稿　{draft.Changes.Count} 項尚未寫回" : "目前沒有待寫回變更";
-        VersionLabel.Text = store == null ? "等待選槽" : lab != null ? "隔離副本　／　V19"
+        VersionLabel.Text = store == null ? "等待選槽" : IsVanilla ? "原版" : lab != null ? "隔離副本　／　V19"
             : store.WriteBlock == null ? "SSWS　／　V19" : "獨立副本模式";
         string sect = draft?.Root.ValueOf("menpai") is { Length: > 0 } name ? GameXml.Traditional(name) : "未記錄";
-        Summary.Text = draft == null || actor < 0 ? "" : $"等級 {Person.Attr("level")}　｜　門派 {sect}　｜　銀兩 {Save.ValueOf("money")}　｜　金元寶 {YuanbaoBalance}";
+        Summary.Text = draft == null || actor < 0 ? "" : $"等級 {Person.Attr("level")}　｜　門派 {sect}　｜　銀兩 {Save.ValueOf("money")}";
+        if (Summary.Text.Length > 0 && !IsVanilla) Summary.Text += $"　｜　金元寶 {YuanbaoBalance}";
         Summary.ToolTip = Summary.Text;
-        if (livePage != null && !string.Equals(liveRoot, heroFolder, StringComparison.OrdinalIgnoreCase))
+        if (livePage != null && (IsVanilla || !string.Equals(liveRoot, heroFolder, StringComparison.OrdinalIgnoreCase)))
             ReleaseLivePage();
         if (page == 12)
         {
@@ -291,7 +312,7 @@ public partial class MainWindow : Window
         if (draft == null)
         {
             Card("選擇一份進度", Label("從上方選擇遊戲資料夾，或直接開啟 save 檔。"),
-                Hint("支援紳士武俠無雙版 V19 明文存檔。找不到圖鑑時仍能另存已辨識的數值。"));
+                Hint("支援原版及紳士武俠無雙版 V19 明文存檔。從遊戲資料夾開啟可在上方切換兩種進度。"));
             return;
         }
         var title = Label(Pages[page], 26, "#103A35", true);
@@ -346,6 +367,15 @@ public partial class MainWindow : Window
             return button;
         }
 
+        if (IsVanilla)
+        {
+            WorkshopButton.IsEnabled = false;
+            WorkshopButton.ToolTip = "道具與武學工作室需要 SSWS MOD 資料表。";
+            AddGroup("隊伍", 0);
+            AddGroup("進度管理", 5, 6);
+            return;
+        }
+
         bool hasScripts = draft != null && actor >= 0 && Directory.Exists(Books.Scripts);
         const string scriptsRequired = "請選擇隊員，並開啟含 Scripts 資料表的 SSWS 進度。";
         WorkshopButton.IsEnabled = hasScripts;
@@ -381,6 +411,7 @@ public partial class MainWindow : Window
 
     private void OpenShared()
     {
+        Check(!IsVanilla, "共用進度需要 SSWS V19 進度。");
         Check(!draft!.Dirty, "請先寫回或取消本槽草稿，再開啟共用進度。");
         var window = new SharedWindow(Path.GetDirectoryName(Books.Scripts)!) { Owner = this };
         window.ShowDialog();
@@ -393,6 +424,7 @@ public partial class MainWindow : Window
     internal Workshop CreateWorkshop()
     {
         var session = store ?? throw new InvalidOperationException("請先選擇進度。");
+        Check(!session.IsVanilla, "道具與武學工作室需要 SSWS MOD 資料表。");
         var window = new Workshop(Books.Scripts, draft!.Encode(), actor, Path.GetFileName(session.Source),
             session.WriteBlock == null && !draft.Dirty);
         window.BindDirect(session, Books, GameFolder(session.Source), lab != null, draft.Dirty);

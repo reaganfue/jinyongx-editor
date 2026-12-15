@@ -7,6 +7,9 @@
         FontFamily="Microsoft JhengHei UI" FontSize="14" UseLayoutRounding="True">
   <Window.Resources>
     <local:WorkshopNameConverter x:Key="DisplayName"/>
+    <DataTemplate x:Key="ArgumentName">
+      <TextBlock Text="{Binding Converter={StaticResource DisplayName}}" ToolTip="{Binding}" TextTrimming="CharacterEllipsis"/>
+    </DataTemplate>
     <DataTemplate x:Key="EffectName">
       <TextBlock Text="{Binding Converter={StaticResource DisplayName}, ConverterParameter=Effect}" ToolTip="{Binding}"/>
     </DataTemplate>
@@ -128,6 +131,8 @@
           <Button x:Name="export" Content="匯出隔離測試表"/>
           <Button x:Name="showPreview" Content="檢查差異"/>
           <Button x:Name="jumpApply" Content="隔離套用" ToolTip="建立或套用到隔離副本"/>
+          <Button x:Name="giveManual" Content="製成秘籍並入袋" Visibility="Collapsed" ToolTipService.ShowOnDisabled="True"
+                  Background="#146957" BorderBrush="#146957" Foreground="White" FontWeight="SemiBold" Margin="0"/>
           <Button x:Name="saveItem" Visibility="Collapsed" ToolTipService.ShowOnDisabled="True"
                   Background="#146957" BorderBrush="#146957" Foreground="White" FontWeight="SemiBold" Margin="0"/>
         </StackPanel>
@@ -141,7 +146,15 @@
       <Border Background="White" BorderBrush="#DDE4DD" BorderThickness="1" CornerRadius="8" Padding="12">
         <DockPanel>
           <StackPanel DockPanel.Dock="Top">
-            <TextBlock Text="範本庫" Foreground="#15584D" FontWeight="SemiBold" FontSize="18" Margin="2,1,0,10"/>
+            <TextBlock Text="自創武功" Foreground="#15584D" FontWeight="SemiBold" FontSize="18" Margin="2,1,0,7"/>
+            <DockPanel Margin="0,0,0,7">
+              <Button x:Name="createSkill" Content="開始自創" DockPanel.Dock="Right" Margin="5,0,0,0" Padding="9,5"
+                      Background="#146957" Foreground="White" FontWeight="SemiBold"/>
+              <ComboBox x:Name="skillStyle" AutomationProperties.Name="自創武功類型" DisplayMemberPath="Label"/>
+            </DockPanel>
+            <Button x:Name="skyFist" Content="自創範例 · 九霄踏岳拳" Margin="0,0,0,8" Background="#E7F3EB"
+                    ToolTip="一鍵帶入拳法與兩招絕技，可再改名和調整。儲存前不寫入遊戲。"/>
+            <TextBlock Text="範本庫" Foreground="#15584D" FontWeight="SemiBold" FontSize="16" Margin="2,6,0,7"/>
             <ComboBox x:Name="tableSelector" AutomationProperties.Name="工作室資料表" Margin="0,0,0,8"/>
             <TextBlock Text="搜尋名稱、說明或天賦" FontSize="13" Foreground="#546F66" Margin="1,4,0,4"/>
             <TextBox x:Name="search" AutomationProperties.Name="搜尋工作室資料"/>
@@ -207,8 +220,37 @@
                 <StackPanel x:Name="form" Margin="12,6,12,10"/>
               </ScrollViewer>
             </TabItem>
+            <TabItem Header="攻擊距離與範圍" x:Name="rangeTab" Visibility="Collapsed">
+              <ScrollViewer x:Name="rangeScroll" VerticalScrollBarVisibility="Auto">
+                <StackPanel x:Name="rangeBody" Margin="12,8"/>
+              </ScrollViewer>
+            </TabItem>
             <TabItem Header="分級效果" x:Name="bonusTab" Visibility="Collapsed">
               <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="bonusBody" Margin="12,8"/></ScrollViewer>
+            </TabItem>
+            <TabItem Header="專屬絕技" x:Name="movesTab" Visibility="Collapsed">
+              <ScrollViewer x:Name="moveScroll" VerticalScrollBarVisibility="Auto">
+                <StackPanel x:Name="moveBody" Margin="12,8"/>
+              </ScrollViewer>
+            </TabItem>
+            <TabItem Header="秘籍設定" x:Name="bookTab" Visibility="Collapsed">
+              <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <StackPanel Margin="15,12">
+                  <TextBlock Text="製作教學書" FontSize="17" FontWeight="SemiBold" Foreground="#15584D"/>
+                  <TextBlock Margin="0,8,0,12" TextWrapping="Wrap" x:Name="bookHint"/>
+                  <TextBlock Text="書名（留空時自動命名）"/>
+                  <TextBox x:Name="bookName" AutomationProperties.Name="自創秘籍書名" Margin="0,5,0,8"/>
+                  <StackPanel x:Name="limitPanel">
+                    <TextBlock Text="秘籍教學等級上限（遊戲的共用解鎖規則仍適用）" TextWrapping="Wrap"/>
+                    <TextBox x:Name="bookLimit" AutomationProperties.Name="秘籍教學等級上限" Width="120" HorizontalAlignment="Left" Margin="0,5,0,10" Text="10"/>
+                  </StackPanel>
+                  <Border Background="#E7F3EB" CornerRadius="6" Padding="14" Margin="0,5">
+                    <TextBlock x:Name="bookSummary" TextWrapping="Wrap" Foreground="#15584D" FontSize="15"/>
+                  </Border>
+                  <TextBlock TextWrapping="Wrap" Margin="0,10,0,6" Text="右下角「製成秘籍並入袋」會先確認，再備份並新增武功、教學書與一冊背包物品。其他槽共用定義，只有所選槽取得書籍。持有秘籍不會自動學會武功。"/>
+                  <TextBlock TextWrapping="Wrap" Text="還原時先在道具頁還原上次直接儲存，再到管理與還原撤回武功。若只想保留武功，請使用右上角「只存武功」。"/>
+                </StackPanel>
+              </ScrollViewer>
             </TabItem>
             <TabItem Header="效果與條件" x:Name="effectsTab">
               <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="effectBody" Margin="12,8"/></ScrollViewer>

@@ -94,7 +94,7 @@ internal sealed partial class WorkshopTable
                 "powerup_daofa" or "powerup_qimen" => Whole(b.Args),
             _ => true
         };
-        if (!ok) throw new InvalidDataException($"請核對「{b.Name}」的參數格式，使用範本中的原文名稱及半形數字。");
+        if (!ok) throw new InvalidDataException($"請核對「{Workshop.EffectDisplay(b.Name)}」的參數格式，使用範本中的原文名稱及半形數字。");
         if (b.Name is "powerup_skill" or "powerup_internalskill") RequireSkill(b.Name == "powerup_skill" ? Skills : Internals, p[0]);
     }
 
@@ -107,7 +107,7 @@ internal sealed partial class WorkshopTable
             if ((uint)i >= children.Length || children[i].Name != "trigger" || children[i].Parent == null ||
                 !XNode.DeepEquals(original[i], children[i]))
                 throw new InvalidDataException("移除的效果列無效、重複或同時被修改。");
-            changes.Add(new($"移除效果 {i + 1}", $"{children[i].Attr("lv")} 級 {children[i].Attr("name")} {children[i].Attr("argvs")}", "（移除）"));
+            changes.Add(new($"移除效果 {i + 1}", $"{children[i].Attr("lv")} 級 {Workshop.EffectDisplay(children[i].Attr("name"))} {children[i].Attr("argvs")}", "（移除）"));
             children[i].Remove();
         }
         foreach (var (node, i) in children.Select((e, i) => (e, i)))
@@ -124,7 +124,7 @@ internal sealed partial class WorkshopTable
                 var node = new XElement("trigger", new XAttribute("lv", b.Level), new XAttribute("name", b.Name), new XAttribute("argvs", b.Args));
                 if (update.Elements("trigger").LastOrDefault() is { } last) last.AddAfterSelf(node);
                 else update.Add(node);
-                changes.Add(new($"新增 {b.Level} 級效果", "（新增）", $"{b.Name}　{b.Args}"));
+                changes.Add(new($"新增 {b.Level} 級效果", "（新增）", $"{Workshop.EffectDisplay(b.Name)}　{b.Args}"));
             }
         }
         foreach (var (node, old) in update.DescendantsAndSelf().Where(e => e == update || e.Name == "unique")

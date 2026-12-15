@@ -16,6 +16,13 @@ internal static class Program
     {
         try
         {
+            if (args is [var installation, "--vanilla", ..])
+            {
+                var instance = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                VanillaChecks.Run(installation);
+                instance.Shutdown();
+                return 0;
+            }
             var slots = MainWindow.FindSlots(args.FirstOrDefault() ?? MainWindow.DesktopGame);
             string saves = Path.GetDirectoryName(slots[0])!;
             string module = Directory.GetParent(saves)!.FullName;
@@ -29,9 +36,14 @@ internal static class Program
                 app.Shutdown();
                 return 0;
             }
-            if (args is [_, "--workshop", ..])
+            if (args is [_, "--workshop" or "--effects", ..])
             {
                 var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                EffectGuideChecks.Run(scripts, args.ElementAtOrDefault(2));
+                if (args[1] == "--effects") { app.Shutdown(); return 0; }
+                ManualStoreChecks.Run(module);
+                SkillDesignChecks.Run(scripts);
+                WorkshopChecks.Run(scripts);
                 ItemTemplateChecks.Run(module);
                 ItemAuditChecks.Run(module);
                 InstalledWorkshopChecks.Run(module, args.ElementAtOrDefault(2));
@@ -121,6 +133,7 @@ internal static class Program
             SkillDesignChecks.Run(scripts);
             GameLabChecks.Run(module);
             DirectStoreChecks.Run(module);
+            ManualStoreChecks.Run(module);
             Console.WriteLine("新品試放、藥品扣除與裝備裝卸檢查通過");
             StoreChecks.Run(saves);
             Console.WriteLine("單槽儲存、衝突與還原檢查通過");

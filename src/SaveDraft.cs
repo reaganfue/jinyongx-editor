@@ -181,11 +181,11 @@ internal static class Rules
         if (!valid) throw new InvalidOperationException(error);
     }
 
-    public static Change Attribute(XElement root, int index, string field, int target)
+    public static Change Attribute(XElement root, int index, string field, int target, bool applyModLimit = true)
     {
         var role = Role(root, index);
         Check(Fields.ContainsKey(field), "無法識別此項屬性。");
-        HeroAttributes.Validate(role, field, target);
+        if (applyModLimit) HeroAttributes.Validate(role, field, target);
         string before = role.Attr(field);
         Number(before);
         Check(target >= (field is "level" or "maxhp" or "maxmp" ? 1 : 0), "數值過低。");

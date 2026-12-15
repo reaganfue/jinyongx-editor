@@ -1,6 +1,5 @@
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 
 namespace JinYongX;
 
@@ -34,7 +33,8 @@ internal sealed partial class Workshop
     // 只拆分已知格式。所有變更經由同一列的原始參數框，讓預覽、設計稿和寫回共用驗證。
     private void AddNumberFields(WrapPanel group, int index, WorkshopEffect effect, Action<string> update)
     {
-        char separator = effect.Name == "AddBuff" ? '.' : ',';
+        var guide = EffectGuide.For(effect.Name, effect.Kind == "require");
+        char separator = guide.Separator;
         string[] parts = effect.Args.Split(separator);
         string[] before = originals.Find(e => e.SourceIndex == effect.SourceIndex && e.Name == effect.Name)
             ?.Args.Split(separator) ?? parts.ToArray();
@@ -65,7 +65,7 @@ internal sealed partial class Workshop
                 message.Text = "";
                 parts[part] = input.Text;
                 Describe();
-                update(string.Join(separator, parts));
+                update(effect.Name == "AddBuff" && parts.Length == 4 ? guide.Join(effect.Name, parts) : string.Join(separator, parts));
             };
             panel.Children.Add(caption);
             panel.Children.Add(input);
@@ -76,35 +76,37 @@ internal sealed partial class Workshop
         {
             case ("trigger", "attack" or "defence" or "解毒", 2):
                 Add(0, title);
-                Add(1, title + " · 參數二");
+                Add(1, guide.Labels[1]);
                 break;
             case ("trigger", "mingzhong" or "sp", 2) when parts[1] == "":
-                Add(0, title);
+                Add(0, guide.Labels[0]);
                 break;
-            case ("trigger", "attribute" or "powerup_skill" or "powerup_internalskill" or "skill" or "internalskill", 2):
-                Add(1, $"{title} · {GameXml.Traditional(parts[0])}");
+            case ("trigger", "attribute" or "powerup_uniqueskill" or "powerup_skill" or "powerup_internalskill" or "skill" or "internalskill", 2):
+                Add(1, $"{GameXml.Traditional(parts[0])} · {guide.Labels[1]}");
                 break;
             case ("trigger", "powerup_aoyi", 3):
             case ("trigger", "AddBuff", 3 or 4):
                 for (int n = 1; n < parts.Length; n++)
-                    Add(n, $"{GameXml.Traditional(parts[0])} · 參數 {n}");
+                    Add(n, $"{GameXml.Traditional(parts[0])} · {guide.Labels[n]}");
                 break;
             case ("trigger", "AddHp" or "AddMp" or "RecoverHp" or "RecoverMp" or "AddMaxHp" or "AddMaxMp" or
                 "critical" or "criticalp" or "anti_debuff" or "xi" or "Balls" or "att_atk" or "att_def" or
                 "AddMaxBili" or "AddMaxDaofa" or "AddMaxDingli" or "AddMaxFuyuan" or "AddMaxGengu" or "AddMaxJianfa" or
-                "AddMaxQimen" or "AddMaxQuanzhang" or "AddMaxShenfa" or "AddMaxWuxing" or "powerup_qimen" or "powerup_xianshu", 1):
+                "AddMaxQimen" or "AddMaxQuanzhang" or "AddMaxShenfa" or "AddMaxWuxing" or "powerup_qimen" or "powerup_xianshu" or
+                "powerup_daofa" or "powerup_jianfa" or "powerup_quanzhang", 1):
             case ("require", "level" or "bili" or "gengu" or "wuxing" or "shenfa" or "dingli" or "fuyuan" or
                 "quanzhang" or "jianfa" or "daofa" or "qimen" or "wuxue" or "neigong", 1):
-                Add(0, title);
+                Add(0, guide.Labels[0].Contains('%') ? guide.Labels[0] : title);
                 break;
         }
     }
 
     internal static string EffectTitle(string name) => name switch
     {
-        "attack" => "攻擊", "defence" => "防禦", "critical" => "暴擊", "attribute" => "屬性",
-        "mingzhong" => "命中", "talent" => "天賦", "skill" => "外功", "internalskill" => "內功",
-        "specialskill" => "特殊技能", "powerup_skill" => "外功加成", "powerup_internalskill" => "內功加成",
+        "attack" => "攻擊", "defence" => "防禦", "critical" => "暴擊傷害", "criticalp" => "暴擊機率",
+        "xi" => "攻擊吸血", "sp" => "戰鬥集氣速度", "15" => "原表數字效果（待查）", "attribute" => "屬性",
+        "mingzhong" => "命中", "talent" => "天賦", "skill" => "傳授外功", "internalskill" => "傳授內功",
+        "specialskill" => "特殊技能", "powerup_skill" => "外功加成", "powerup_internalskill" => "指定內功攻防加成",
         "powerup_aoyi" => "奧義加成", "powerup_qimen" => "奇門加成", "powerup_xianshu" => "仙術加成",
         "AddHp" => "回復生命", "AddMp" => "回復內力", "AddMaxHp" => "生命上限", "AddMaxMp" => "內力上限",
         "AddMaxBili" => "臂力上限", "AddMaxDaofa" => "刀法上限", "AddMaxDingli" => "定力上限",
@@ -124,6 +126,12 @@ internal sealed partial class Workshop
         _ => Rules.Fields.GetValueOrDefault(name, name)
     };
 
+    internal static string EffectDisplay(string code)
+    {
+        var title = EffectTitle(code);
+        return code == "解毒" ? code : title == code ? $"自訂代碼（{code}）" : $"{title}（{code}）";
+    }
+
     internal static string EffectSummary(WorkshopEffect effect, string? itemName)
     {
         if (effect.Kind == "require" && effect.Name is "item" or "!item")
@@ -135,7 +143,8 @@ internal sealed partial class Workshop
             return $"條件 · 「{GameXml.Traditional(target)}」{limit}（{QuantityScopes[scope]}）{foreign}";
         }
         string label = effect.Name == "" ? "待填名稱" : EffectTitle(effect.Name);
-        string args = effect.Args.Length == 0 ? "" : $"（{GameXml.Traditional(effect.Args)}）";
+        var guide = EffectGuide.For(effect.Name, effect.Kind == "require");
+        string args = effect.Args.Length == 0 ? "" : $"　{guide.Describe(effect.Name, effect.Args)}";
         string level = string.IsNullOrEmpty(effect.Level) ? "" : $" · 等級 {effect.Level}";
         return $"{(effect.Kind == "require" ? "條件" : "效果")} · {label}{args}{level}";
     }
@@ -229,17 +238,21 @@ internal sealed partial class Workshop
         header.Children.Add(heading);
         content.Children.Add(header);
 
-        var inputs = new DockPanel { Margin = new Thickness(0, 8, 0, 6) };
+        var inputs = new WrapPanel { Margin = new Thickness(0, 8, 0, 6) };
         var common = condition ? CommonRequirements : CommonTriggers;
         var options = suggested.GetValueOrDefault(effect.Kind, []).Concat(common).Distinct(StringComparer.Ordinal)
-            .Order(StringComparer.CurrentCulture).ToArray();
-        var names = Named(new ComboBox { ItemsSource = options, IsEditable = true, Text = effect.Name,
-            ItemTemplate = (DataTemplate)FindResource("EffectName"), Width = 215,
-            Margin = new Thickness(0, 0, 10, 0), IsTextSearchEnabled = false }, title + "名稱");
+            .OrderBy(code => !examples.ContainsKey((effect.Kind, code))).ThenBy(EffectTitle, StringComparer.CurrentCulture).ToArray();
+        var names = Named(new ComboBox { ItemsSource = options, SelectedItem = effect.Name,
+            ItemTemplate = (DataTemplate)FindResource("EffectName"), Width = 320, MaxDropDownHeight = 360,
+            Margin = new Thickness(0, 0, 10, 0) }, title + "名稱");
         inputs.Children.Add(names);
-        var raw = Named(new TextBox { Text = effect.Args, ToolTip = "效果或條件參數，請沿用遊戲格式" }, title + "參數");
-        inputs.Children.Add(raw);
+        var customCode = Named(new TextBox { Text = effect.Name, Width = 180 }, title + "自訂代碼");
+        inputs.Children.Add(new Expander { Header = "自訂代碼", Content = customCode,
+            IsExpanded = effect.Name.Length > 0 && !options.Contains(effect.Name) });
         content.Children.Add(inputs);
+        var arguments = new StackPanel();
+        content.Children.Add(arguments);
+        TextBox raw = null!;
         var quantity = new WrapPanel();
         content.Children.Add(quantity);
         TextBox? level = null;
@@ -247,7 +260,7 @@ internal sealed partial class Workshop
         {
             level = Named(new TextBox { Text = effect.Level ?? "", Width = 58 }, title + "等級（lv）");
             var levelRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
-            levelRow.Children.Add(Caption("等級（lv，可留空）"));
+            levelRow.Children.Add(Caption("等級（lv，可留空，與加成數值分開）"));
             levelRow.Children.Add(level);
             content.Children.Add(levelRow);
         }
@@ -286,37 +299,22 @@ internal sealed partial class Workshop
             bool quantityCondition = condition && name is "item" or "!item";
             isQuantity = quantityCondition && args.Split(',').Length <= 3;
             quantity.Children.Clear();
-            raw.Visibility = isQuantity ? Visibility.Collapsed : Visibility.Visible;
+            arguments.Children.Clear();
+            help.Text = "";
+            raw = Named(new TextBox { Text = args, ToolTip = "遊戲原始參數" }, title + "參數");
+            raw.TextChanged += (_, _) => { if (!isQuantity) Update(raw.Text); };
             if (!isQuantity)
             {
-                raw.Text = args;
-                help.Text = (condition, name) switch
+                if (name.Length == 0) help.Text = "請選擇中文名稱，或展開「自訂代碼」輸入原文。";
+                else
                 {
-                    (_, "") => "請選擇或輸入名稱，並填寫對應的參數。",
-                    (true, "item" or "!item") => "填寫物品原文名稱,正整數門檻，可再加 ,0 至 ,6 指定範圍。",
-                    (true, "level" or "wuxing" or "bili" or "shenfa" or "gengu" or "fuyuan" or "dingli"
-                        or "wuxue" or "jianfa" or "daofa" or "quanzhang" or "qimen" or "neigong") => "請填寫所需的整數門檻。",
-                    (true, "female" or "male") => "填寫 1 套用此性別條件，亦可沿用原表的 0。",
-                    (true, "rolekey") => "填寫角色原文鍵，多筆以半形逗號分隔。",
-                    (false, "attack" or "defence" or "解毒") => "兩個整數，以半形逗號分隔，例如 10,1。",
-                    (false, "attribute") => "屬性原文名稱與整數，例如 悟性,5。",
-                    (false, "AddHp" or "AddMp") => "填寫一個整數作為回復量。",
-                    (false, "RecoverHp" or "RecoverMp") => "填寫一個整數作為回復百分比。",
-                    (false, "AddMaxHp" or "AddMaxMp") => "填寫一個整數作為上限增量。",
-                    (false, "Balls") => "填寫一個整數作為怒氣增加量。",
-                    (false, "skill" or "internalskill" or "powerup_skill" or "powerup_internalskill") => "填寫武學原文名稱與整數，以半形逗號分隔。",
-                    (_, "talent" or "eq_talent") => "填寫一個天賦的原文名稱。",
-                    (false, "NLS" or "NLS2") => "社群範本填寫武學原文名稱，實際格式以該模組既有資料為準。",
-                    (false, "SwitchGameScene") => "社群範例格式為 story#劇情原文鍵@顯示文字。",
-                    (false, "animation") => "原表用角色名稱,動畫代碼，社群範本可只填動畫代碼。",
-                    (false, "att_atk" or "att_def") => "社群裝備範本填寫一個整數加值。",
-                    (false, "att_atk_pct" or "att_def_pct" or "att_gedang" or "att_poge" or "att_baoji"
-                        or "att_anticriticalp" or "base_pozhao" or "base_chaizhao" or "anti_special_def"
-                        or "powerup_jianfa" or "powerup_daofa" or "powerup_quanzhang" or "powerup_special" or "getitem" or "祛毒")
-                        => "社群效果代碼，請比對該模組既有資料的參數格式。",
-                    (false, "AddBuff") => "以半形句點分隔狀態名稱與兩個或三個整數。",
-                    _ => "沿用原表參數格式。自訂代碼須由遊戲支援。"
-                };
+                    arguments.Children.Add(ArgumentEditor(raw, title, name, condition));
+                    if (!examples.ContainsKey((effect.Kind, name)))
+                        help.Text = "目前道具表未見此代碼，請先確認模組是否支援。";
+                    else if (!condition && name is not ("skill" or "internalskill" or "specialskill") &&
+                        fieldRows.Any(row => row.Id == "type" && row.Value == "4"))
+                        help.Text = "這是秘籍。額外效果不保證由武功繼承，分級加成請在武功本身設定。";
+                }
                 return;
             }
             string[] parts = args.Split(',');
@@ -345,7 +343,6 @@ internal sealed partial class Workshop
             range.SelectionChanged += (_, _) => Refresh(true, true);
             Refresh(false);
         }
-        raw.TextChanged += (_, _) => { if (!isQuantity) Update(raw.Text); };
         if (level != null)
         {
             var input = level;
@@ -356,18 +353,25 @@ internal sealed partial class Workshop
                 if (!updating) InvalidatePreview();
             };
         }
+        // 切換效果時避免把上一項的數值誤當成新參數，切回仍保留輸入。
+        var byCode = new Dictionary<string, string>();
         void SelectName(string next)
         {
             if (name == next) return;
+            byCode[name] = effects[index].Args;
             name = next;
-            Update(effects[index].Args);
+            Update(byCode.GetValueOrDefault(name, ""));
             ShowInputs();
         }
-        names.AddHandler(TextBoxBase.TextChangedEvent, new TextChangedEventHandler((_, e) =>
+        customCode.TextChanged += (_, _) =>
         {
-            if (e.OriginalSource is TextBox entry) SelectName(entry.Text);
-        }));
-        names.SelectionChanged += (_, _) => { if (names.SelectedItem is string value) SelectName(value); };
+            names.SelectedItem = options.Contains(customCode.Text) ? customCode.Text : null;
+            SelectName(customCode.Text);
+        };
+        names.SelectionChanged += (_, _) =>
+        {
+            if (names.SelectedItem is string value) customCode.Text = value;
+        };
         ShowInputs();
         RefreshNumbers();
         return new Border { Background = Brush("#F5F8F5"), CornerRadius = new CornerRadius(6),
